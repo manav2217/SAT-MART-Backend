@@ -38,6 +38,15 @@ class Settings(BaseSettings):
     supabase_url: str | None = None
     supabase_service_key: SecretStr | None = None
 
+    # Online payments (Razorpay). Leave unset and shops can only take cash.
+    razorpay_key_id: str | None = None
+    razorpay_key_secret: SecretStr | None = None
+    # Signs the webhook Razorpay calls. Set it in Razorpay's webhook settings too.
+    razorpay_webhook_secret: SecretStr | None = None
+
+    # Lets a scheduler call /internal/tasks/... . Unset: those endpoints do not exist.
+    tasks_token: SecretStr | None = None
+
     @model_validator(mode="after")
     def _production_needs_a_real_image_host(self) -> Self:
         # A container's own disk is lost on every deploy and is not shared

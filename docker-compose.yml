@@ -30,6 +30,8 @@ services:
       MEDIA_BACKEND: local
       MEDIA_LOCAL_DIR: /tmp/media
       MEDIA_PUBLIC_BASE_URL: http://localhost:8000/media
+      # Local only: lets you call POST /internal/tasks/expire-orders by hand.
+      TASKS_TOKEN: local-tasks-token-not-used-anywhere-else
     command: sh -c "alembic upgrade head && exec uvicorn app.main:app --host 0.0.0.0 --port 8080 --reload"
     ports:
       - "8000:8080"

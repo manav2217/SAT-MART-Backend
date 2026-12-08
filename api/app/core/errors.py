@@ -33,6 +33,7 @@ class AppError(Exception):
         title: str,
         detail: str | None = None,
         headers: dict[str, str] | None = None,
+        extra: dict[str, Any] | None = None,
     ) -> None:
         super().__init__(title)
         self.status = status
@@ -40,6 +41,8 @@ class AppError(Exception):
         self.title = title
         self.detail = detail
         self.headers = headers
+        # Extra machine-readable fields for the response, e.g. {"item_id": "..."}.
+        self.extra = extra or {}
 
 
 def unauthorized(detail: str = "Sign in and try again.") -> AppError:
@@ -83,7 +86,7 @@ def problem(
 
 async def _handle_app_error(_: Request, exc: Exception) -> Response:
     assert isinstance(exc, AppError)  # noqa: S101 - registered for AppError only
-    return problem(exc.status, exc.code, exc.title, exc.detail, exc.headers)
+    return problem(exc.status, exc.code, exc.title, exc.detail, exc.headers, **exc.extra)
 
 
 async def _handle_validation_error(_: Request, exc: Exception) -> Response:

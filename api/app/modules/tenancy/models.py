@@ -1,6 +1,16 @@
 from uuid import UUID
 
-from sqlalchemy import Enum, ForeignKey, ForeignKeyConstraint, String, UniqueConstraint, true
+from sqlalchemy import (
+    BigInteger,
+    CheckConstraint,
+    Enum,
+    ForeignKey,
+    ForeignKeyConstraint,
+    String,
+    UniqueConstraint,
+    true,
+)
+from sqlalchemy.dialects.postgresql import ARRAY
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.core.db import Base, TimestampMixin, enum_values
@@ -61,3 +71,33 @@ class Membership(TimestampMixin, Base):
             values_callable=enum_values,
         )
     )
+
+
+class StoreSettings(TimestampMixin, Base):
+    """How one store takes orders. A store without a row uses the defaults."""
+
+    __tablename__ = "store_settings"
+    __table_args__ = (
+        ForeignKeyConstraint(["store_id", "tenant_id"], [Store.id, Store.tenant_id]),
+        CheckConstraint("delivery_fee_paise >= 0", name="delivery_fee_not_negative"),
+        CheckConstraint("min_order_paise >= 0", name="min_order_not_negative"),
+        CheckConstraint("payment_window_minutes BETWEEN 5 AND 120", name="payment_window_in_range"),
+    )
+
+    store_id: Mapped[UUID] = mapped_column(primary_key=True)
+    tenant_id: Mapped[UUID] = mapped_column(ForeignKey(Tenant.id))
+    phone: Mapped[str | None] = mapped_column(String(32))
+    address: Mapped[str | None] = mapped_column(String(500))
+    is_open: Mapped[bool] = mapped_column(server_default=true())
+    delivery_enabled: Mapped[bool] = mapped_column(server_default=true())
+    pickup_enabled: Mapped[bool] = mapped_column(server_default=true())
+    cod_enabled: Mapped[bool] = mapped_column(server_default=true())
+    online_payment_enabled: Mapped[bool] = mapped_column(server_default=true())
+    delivery_fee_paise: Mapped[int] = mapped_column(BigInteger, server_default="0")
+    # Orders of at least this much are delivered free. Null: the fee always applies.
+    free_delivery_above_paise: Mapped[int | None] = mapped_column(BigInteger)
+    min_order_paise: Mapped[int] = mapped_column(BigInteger, server_default="0")
+    # Empty: deliver everywhere.
+    delivery_pincodes: Mapped[list[str]] = mapped_column(ARRAY(String(10)), server_default="{}")
+    # How long a customer has to pay for an online order before it is cancelled.
+    payment_window_minutes: Mapped[int] = mapped_column(server_default="15")

@@ -126,7 +126,7 @@ def _mrp(mrp_paise: int, price_paise: int) -> int:
 
 
 def in_stock(item: Item) -> bool:
-    return item.stock > Decimal(0)
+    return item.available > Decimal(0)
 
 
 # --- banners ----------------------------------------------------------------

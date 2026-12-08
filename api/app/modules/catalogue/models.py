@@ -68,6 +68,7 @@ class Item(TimestampMixin, Base):
         UniqueConstraint("store_id", "external_id"),
         CheckConstraint("price_paise >= 0", name="price_not_negative"),
         CheckConstraint("mrp_paise >= 0", name="mrp_not_negative"),
+        CheckConstraint("reserved >= 0", name="reserved_not_negative"),
         # Listing order, and the cursor used to page through it.
         Index("ix_items_store_id_name_id", "store_id", "name", "id"),
         Index("ix_items_store_id_category_id", "store_id", "category_id"),
@@ -87,7 +88,11 @@ class Item(TimestampMixin, Base):
     unit: Mapped[str | None] = mapped_column(String(50))
     mrp_paise: Mapped[int] = mapped_column(BigInteger, server_default="0")
     price_paise: Mapped[int] = mapped_column(BigInteger, server_default="0")
+    # Stock as the billing software last reported it.
     stock: Mapped[Decimal] = mapped_column(Numeric(12, 3), server_default="0")
+    # Quantity held by orders that are placed but not yet completed or cancelled.
+    # What a customer can buy is `stock - reserved`. The sync never touches this.
+    reserved: Mapped[Decimal] = mapped_column(Numeric(12, 3), server_default="0")
     gst_rate: Mapped[Decimal] = mapped_column(Numeric(5, 2), server_default="0")
     image_path: Mapped[str | None] = mapped_column(String(300))
     # The shop's switch: show or hide in the app.
@@ -109,6 +114,11 @@ class Item(TimestampMixin, Base):
     synced_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     # The last sync run that saw this item. No foreign key: run history may be trimmed.
     sync_run_id: Mapped[UUID | None] = mapped_column()
+
+    @property
+    def available(self) -> Decimal:
+        """How much a customer can still order."""
+        return self.stock - self.reserved
 
 
 class Banner(TimestampMixin, Base):

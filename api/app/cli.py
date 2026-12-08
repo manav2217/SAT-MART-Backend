@@ -6,6 +6,7 @@ from uuid import UUID
 
 from app.core.db import get_engine, get_sessionmaker
 from app.core.errors import AppError
+from app.modules.orders import service as order_service
 from app.modules.sync import service as sync_service
 from app.modules.tenancy import repository as tenancy_repository
 from app.modules.tenancy import service as tenancy_service
@@ -57,6 +58,17 @@ async def _create_agent_key(args: argparse.Namespace) -> int:
     return 0
 
 
+async def _expire_orders(_: argparse.Namespace) -> int:
+    try:
+        async with get_sessionmaker()() as session:
+            expired = await order_service.expire_unpaid_orders(session)
+            await session.commit()
+    finally:
+        await get_engine().dispose()
+    print(f"expired {expired}")
+    return 0
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(prog="app.cli")
     commands = parser.add_subparsers(dest="command", required=True)
@@ -80,9 +92,15 @@ def main() -> int:
     agent_key.add_argument("--store-id", required=True, type=UUID)
     agent_key.add_argument("--name", required=True, help='What the key is for, e.g. "Shop PC"')
 
+    commands.add_parser("expire-orders", help="Cancel online orders that were not paid in time")
+
     args = parser.parse_args()
-    handler = _create_agent_key if args.command == "create-agent-key" else _create_tenant
-    return asyncio.run(handler(args))
+    handlers = {
+        "create-tenant": _create_tenant,
+        "create-agent-key": _create_agent_key,
+        "expire-orders": _expire_orders,
+    }
+    return asyncio.run(handlers[args.command](args))
 
 
 if __name__ == "__main__":

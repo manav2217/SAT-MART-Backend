@@ -12,11 +12,15 @@ from app.core.db import get_engine
 from app.core.errors import register_error_handlers
 from app.core.logging import configure_logging
 from app.core.middleware import RequestContextMiddleware
+from app.modules.addresses.router import router as addresses_router
 from app.modules.catalogue.router import router as catalogue_router
 from app.modules.health.router import router as health_router
 from app.modules.identity.router import router as identity_router
 from app.modules.media.router import router as media_router
+from app.modules.orders.router import router as orders_router
+from app.modules.payments.router import router as payments_router
 from app.modules.sync.router import router as sync_router
+from app.modules.tasks.router import router as tasks_router
 from app.modules.tenancy.router import router as tenancy_router
 
 
@@ -41,7 +45,11 @@ def create_app() -> FastAPI:
     v1.include_router(catalogue_router)
     v1.include_router(media_router)
     v1.include_router(sync_router)
+    v1.include_router(addresses_router)
+    v1.include_router(orders_router)
+    v1.include_router(payments_router)
     app.include_router(v1)
+    app.include_router(tasks_router)
 
     if settings.media_backend == "local":
         # Development only. In production images are served by the image host.

@@ -9,6 +9,9 @@ Start the local database first: `docker compose up -d db` (from `backend/`).
 """
 
 import asyncio
+import hashlib
+import hmac
+import json
 import os
 import tempfile
 from collections.abc import AsyncIterator
@@ -23,6 +26,7 @@ os.environ["DATABASE_URL"] = TEST_DATABASE_URL
 os.environ["MEDIA_BACKEND"] = "local"
 os.environ["MEDIA_LOCAL_DIR"] = tempfile.mkdtemp(prefix="satmart-test-media-")
 
+import httpx
 import pytest
 from alembic import command
 from alembic.config import Config
@@ -37,6 +41,7 @@ from app.main import create_app
 from app.modules.identity.deps import get_token_verifier
 from app.modules.identity.tokens import InvalidTokenError, TokenClaims
 from app.modules.media.storage import StorageError, get_media_storage
+from app.modules.payments.gateway import RazorpayGateway, get_payment_gateway
 
 API_ROOT = Path(__file__).parent.parent
 
@@ -49,11 +54,14 @@ class FakeTokenVerifier:
 
     def __init__(self) -> None:
         self.emails: dict[str, str] = {}
+        self.phones: dict[str, str] = {}
 
     async def verify(self, token: str) -> TokenClaims:
         if token.startswith("bad"):
             raise InvalidTokenError("rejected by the fake verifier")
-        return TokenClaims(subject=token, phone=None, email=self.emails.get(token))
+        return TokenClaims(
+            subject=token, phone=self.phones.get(token), email=self.emails.get(token)
+        )
 
 
 class FakeMediaStorage:
@@ -70,6 +78,47 @@ class FakeMediaStorage:
 
     def public_url(self, path: str) -> str:
         return f"https://img.test/{path}"
+
+
+class FakeRazorpay:
+    """Stands in for Razorpay's servers. The API's own Razorpay code runs for real."""
+
+    KEY_SECRET = "test-key-secret"  # noqa: S105 - not a real secret
+    WEBHOOK_SECRET = "test-webhook-secret"  # noqa: S105
+
+    def __init__(self) -> None:
+        self.down = False
+        self.requests: list[dict[str, object]] = []
+        self.gateway = RazorpayGateway(
+            key_id="rzp_test_key",
+            key_secret=self.KEY_SECRET,
+            webhook_secret=self.WEBHOOK_SECRET,
+            transport=httpx.MockTransport(self._handle),
+        )
+
+    def _handle(self, request: httpx.Request) -> httpx.Response:
+        if self.down:
+            return httpx.Response(503, json={"error": {"description": "down"}})
+        body = json.loads(request.content)
+        self.requests.append(body)
+        return httpx.Response(
+            200,
+            json={
+                "id": f"order_fake{len(self.requests)}",
+                "amount": body["amount"],
+                "currency": body["currency"],
+            },
+        )
+
+    def payment_signature(self, provider_order_id: str, provider_payment_id: str) -> str:
+        message = f"{provider_order_id}|{provider_payment_id}".encode()
+        return hmac.new(self.KEY_SECRET.encode(), message, hashlib.sha256).hexdigest()
+
+    def webhook(self, event: dict[str, object]) -> tuple[bytes, dict[str, str]]:
+        """The body and headers Razorpay would send for this event."""
+        body = json.dumps(event).encode()
+        signature = hmac.new(self.WEBHOOK_SECRET.encode(), body, hashlib.sha256).hexdigest()
+        return body, {"X-Razorpay-Signature": signature, "Content-Type": "application/json"}
 
 
 def as_user(subject: str) -> dict[str, str]:
@@ -150,8 +199,17 @@ def media() -> FakeMediaStorage:
 
 
 @pytest.fixture
+def razorpay() -> FakeRazorpay:
+    return FakeRazorpay()
+
+
+@pytest.fixture
 async def api(
-    app: FastAPI, db_session: AsyncSession, verifier: FakeTokenVerifier, media: FakeMediaStorage
+    app: FastAPI,
+    db_session: AsyncSession,
+    verifier: FakeTokenVerifier,
+    media: FakeMediaStorage,
+    razorpay: FakeRazorpay,
 ) -> AsyncIterator[AsyncClient]:
     """A client wired to the test database and the fake token verifier."""
 
@@ -162,5 +220,6 @@ async def api(
     app.dependency_overrides[get_session] = session_override
     app.dependency_overrides[get_token_verifier] = lambda: verifier
     app.dependency_overrides[get_media_storage] = lambda: media
+    app.dependency_overrides[get_payment_gateway] = lambda: razorpay.gateway
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as c:
         yield c

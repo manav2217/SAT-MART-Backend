@@ -1,10 +1,12 @@
 """Shortcuts for setting up tenants, staff and agent keys in tests."""
 
 from dataclasses import dataclass
+from typing import Any
 from uuid import UUID
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.modules.catalogue.models import Item
 from app.modules.identity import service as identity_service
 from app.modules.identity.tokens import TokenClaims
 from app.modules.sync import service as sync_service
@@ -68,3 +70,16 @@ async def add_store(session: AsyncSession, shop: Shop, slug: str) -> Shop:
     )
     await session.flush()
     return Shop(tenant_id=shop.tenant_id, store_id=store.id, owner=shop.owner)
+
+
+async def add_item(session: AsyncSession, shop: Shop, name: str, **values: Any) -> Item:
+    """An item on sale: Rs 10, 5 in stock, unless told otherwise."""
+    item = Item(
+        tenant_id=shop.tenant_id,
+        store_id=shop.store_id,
+        name=name,
+        **({"price_paise": 1000, "mrp_paise": 1000, "stock": 5} | values),
+    )
+    session.add(item)
+    await session.flush()
+    return item

@@ -12,8 +12,9 @@ api/
   app/
     core/        settings, database, logging, request middleware
     modules/     one folder per feature area: health, identity, tenancy,
-                 catalogue, media, sync
-    cli.py       operator commands (onboarding a tenant, creating an agent key)
+                 catalogue, media, sync, addresses, orders, payments, tasks
+    cli.py       operator commands (onboarding a tenant, creating an agent
+                 key, expiring unpaid orders)
     main.py      application entry point
   migrations/    Alembic migrations (the only way the schema changes)
   tests/
@@ -80,6 +81,12 @@ The full, always current list is at http://localhost:8000/docs.
 |---|---|---|
 | Browse a shop | `GET /v1/stores/{store_id}/categories`, `/items`, `/items/{id}`, `/banners` | Anyone, no login |
 | Manage the catalogue | `/v1/admin/stores/{store_id}/categories`, `/items`, `/banners`, `/images` | Owner, manager, staff |
+| Store and checkout rules | `GET /v1/stores/{store_id}` | Anyone, no login |
+| Address book | `/v1/me/addresses` | The signed-in customer |
+| Place an order | `POST /v1/stores/{store_id}/orders` | The signed-in customer |
+| My orders | `GET /v1/orders`, `/orders/{id}`, `POST /orders/{id}/cancel` | The signed-in customer |
+| Pay online | `POST /v1/orders/{id}/payment`, `/payment/verify` | The signed-in customer |
+| Store settings | `/v1/admin/stores/{store_id}/settings` | Read: all staff. Change: owner, manager |
 | Sync history | `GET /v1/admin/stores/{store_id}/sync-runs` | Owner, manager, staff |
 | Agent keys | `/v1/admin/stores/{store_id}/agent-keys` | Owner |
 | Upload from billing software | `/v1/agent/…` | A sync agent, with its key |
@@ -100,6 +107,64 @@ Conventions:
 - **Search** (`q`) matches part of a name or a whole barcode. It scans the
   shop's items; a trigram index should be added before a shop has more than a
   few tens of thousands of items.
+
+## Orders and payments
+
+**Placing an order.** The client sends item ids and quantities, never prices.
+The API works out prices, the delivery fee and the total from its own data,
+and refuses with a `code` the app can show (`order.out_of_stock`,
+`order.below_minimum`, `store.closed`, …). `expected_total_paise` is optional:
+send the total the customer saw, and the order is refused if it no longer
+matches.
+
+**Retries.** `POST …/orders` needs an `Idempotency-Key` header: a new random
+value per order. Sending the same request again with the same key returns the
+order already made (status 200 instead of 201), never a second one.
+
+**Stock.** `items.stock` is what the billing software reports and is only
+changed by the sync. A placed order adds its quantities to `items.reserved`;
+what customers can buy is `stock - reserved`. The hold is released when the
+order is cancelled, runs out of time, or is completed (it is then billed in
+the billing software, which lowers `stock` at the next sync).
+
+**Statuses.**
+
+```
+pending_payment ─► placed ─► confirmed ─► packed ─┬─► out_for_delivery ─┐
+                                                  └─► ready_for_pickup ─┴─► completed
+```
+
+Any status before `completed` can go to `cancelled`. The rules are in
+`app/modules/orders/state.py`, and every change goes through
+`orders.service.transition`, which also writes the order's history
+(`order_events`). A customer can cancel until the store confirms the order.
+
+**Paying online.** Place the order (status `pending_payment`), then call
+`POST /orders/{id}/payment` for what the Razorpay checkout needs. Payment is
+confirmed two ways, with the same result whichever comes first: the app posts
+the checkout's signed result to `/payment/verify`, and Razorpay calls
+`POST /v1/webhooks/razorpay`. Both are checked against a signature and the
+order's amount.
+
+**Unpaid orders.** An online order must be paid within the store's
+`payment_window_minutes` (default 15). After that a scheduled job cancels it
+and frees its stock. Money that arrives for a cancelled order does not bring
+it back; the order's `payment_status` becomes `refund_pending` for staff to
+refund.
+
+**The scheduled job.** Call this every few minutes (Cloud Scheduler in
+production), with the `TASKS_TOKEN` as a bearer token:
+
+```bash
+curl -X POST -H "Authorization: Bearer $TASKS_TOKEN" https://YOUR-API-ADDRESS/internal/tasks/expire-orders
+```
+
+`uv run python -m app.cli expire-orders` does the same from a terminal.
+
+**Razorpay webhook setup.** In Razorpay's dashboard add the webhook
+`https://YOUR-API-ADDRESS/v1/webhooks/razorpay` with the events
+`payment.captured`, `payment.failed` and `order.paid`, and put the same secret
+in `RAZORPAY_WEBHOOK_SECRET`.
 
 ## Sync agent
 
@@ -140,6 +205,8 @@ password; `config.json` is ignored by git. Then:
 - **What:** each role has a fixed set of permissions, defined in
   `app/modules/tenancy/permissions.py`. Endpoints declare the permission they
   need with `require(Permission.…)`.
+- **Customers' own data** (addresses, orders) is found by the signed-in user's
+  id; another customer's order answers 404.
 - **Sync agents** send an agent key instead of a login token. Only a hash of
   the key is stored. The key decides the store; an agent never names one.
 - **Every query on shop data** takes a store scope (`StoreScope`) that only an
@@ -169,6 +236,10 @@ running outside Docker, put them in `api/.env` (ignored by git).
 | `SUPABASE_URL` | for `supabase` | | `https://<project-ref>.supabase.co` |
 | `SUPABASE_SERVICE_KEY` | for `supabase` | | The project's secret key, used only to upload images. Store as a secret |
 | `MEDIA_PUBLIC_BASE_URL` | no | from the backend | Address that image paths are appended to, e.g. a CDN in front of the bucket |
+| `RAZORPAY_KEY_ID` | for online payments | | Without the key pair, shops can only take cash |
+| `RAZORPAY_KEY_SECRET` | for online payments | | Store as a secret |
+| `RAZORPAY_WEBHOOK_SECRET` | for online payments | | Signs Razorpay's webhook calls. Without it the webhook refuses everything. Store as a secret |
+| `TASKS_TOKEN` | in production | | Lets the scheduler call `/internal/tasks/…`. Without it those endpoints answer 404. Store as a secret |
 
 ## Hosting
 
