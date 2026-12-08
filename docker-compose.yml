@@ -1,0 +1,38 @@
+# Local development: PostgreSQL and the API with live reload.
+#   docker compose up --build
+# API:      http://localhost:8000/healthz
+# Database: localhost:5433 (user, password and database are all "satmart")
+services:
+  db:
+    image: postgres:17
+    environment:
+      POSTGRES_USER: satmart
+      POSTGRES_PASSWORD: satmart
+      POSTGRES_DB: satmart
+    ports:
+      - "5433:5432"
+    volumes:
+      - db-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U satmart"]
+      interval: 2s
+      timeout: 3s
+      retries: 15
+
+  api:
+    build: ./api
+    environment:
+      ENVIRONMENT: local
+      DATABASE_URL: postgresql+asyncpg://satmart:satmart@db:5432/satmart
+    command: sh -c "alembic upgrade head && exec uvicorn app.main:app --host 0.0.0.0 --port 8080 --reload"
+    ports:
+      - "8000:8080"
+    volumes:
+      - ./api/app:/srv/app
+      - ./api/migrations:/srv/migrations
+    depends_on:
+      db:
+        condition: service_healthy
+
+volumes:
+  db-data:
