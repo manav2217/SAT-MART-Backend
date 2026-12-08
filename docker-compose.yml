@@ -24,6 +24,8 @@ services:
     environment:
       ENVIRONMENT: local
       DATABASE_URL: postgresql+asyncpg://satmart:satmart@db:5432/satmart
+      # Local only: tokens for manual testing are signed with this secret.
+      AUTH_JWT_SECRET: local-development-secret-not-used-anywhere-else
     command: sh -c "alembic upgrade head && exec uvicorn app.main:app --host 0.0.0.0 --port 8080 --reload"
     ports:
       - "8000:8080"

@@ -3,13 +3,16 @@
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI
+from fastapi import APIRouter, FastAPI
 
 from app.core.config import get_settings
 from app.core.db import get_engine
+from app.core.errors import register_error_handlers
 from app.core.logging import configure_logging
 from app.core.middleware import RequestContextMiddleware
 from app.modules.health.router import router as health_router
+from app.modules.identity.router import router as identity_router
+from app.modules.tenancy.router import router as tenancy_router
 
 
 @asynccontextmanager
@@ -24,8 +27,13 @@ def create_app() -> FastAPI:
 
     app = FastAPI(title="SAT MART API", version=settings.app_version, lifespan=lifespan)
     app.add_middleware(RequestContextMiddleware)
+    register_error_handlers(app)
     app.include_router(health_router)
-    # Feature modules are mounted under /v1 as they are added.
+
+    v1 = APIRouter(prefix="/v1")
+    v1.include_router(identity_router)
+    v1.include_router(tenancy_router)
+    app.include_router(v1)
     return app
 
 

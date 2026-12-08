@@ -17,9 +17,26 @@ jobs:
     defaults:
       run:
         working-directory: api
+    # The tests run against a real PostgreSQL, same major version as production.
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: satmart
+          POSTGRES_PASSWORD: satmart
+          POSTGRES_DB: satmart_test
+        ports:
+          - 5433:5432
+        options: >-
+          --health-cmd "pg_isready -U satmart"
+          --health-interval 2s
+          --health-timeout 3s
+          --health-retries 15
+    env:
+      TEST_DATABASE_URL: postgresql+asyncpg://satmart:satmart@localhost:5433/satmart_test
     steps:
-      - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v6
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.2
         with:
           enable-cache: true
       - name: Install dependencies
@@ -32,10 +49,14 @@ jobs:
         run: uv run pyright
       - name: Tests
         run: uv run pytest
+      - name: Migrations match the models
+        env:
+          DATABASE_URL: ${{ env.TEST_DATABASE_URL }}
+        run: uv run alembic check
 
   image:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Build the API image
         run: docker build -t satmart-api:ci api

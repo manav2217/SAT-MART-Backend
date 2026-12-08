@@ -1,18 +1,23 @@
 """Database engine, session dependency and the base class for models."""
 
 from collections.abc import AsyncIterator
+from datetime import datetime
 from functools import lru_cache
 
-from sqlalchemy import MetaData
+from sqlalchemy import DateTime, MetaData, func
 from sqlalchemy.ext.asyncio import (
     AsyncEngine,
     AsyncSession,
     async_sessionmaker,
     create_async_engine,
 )
-from sqlalchemy.orm import DeclarativeBase
+from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 from app.core.config import get_settings
+
+# All tables live in this schema, separate from anything else in the database.
+# Migrations name it explicitly, so it is a constant and not a setting.
+SCHEMA = "app"
 
 # Fixed constraint names, so migrations are the same on every database.
 NAMING_CONVENTION = {
@@ -25,7 +30,16 @@ NAMING_CONVENTION = {
 
 
 class Base(DeclarativeBase):
-    metadata = MetaData(schema=get_settings().db_schema, naming_convention=NAMING_CONVENTION)
+    metadata = MetaData(schema=SCHEMA, naming_convention=NAMING_CONVENTION)
+
+
+class TimestampMixin:
+    """`created_at` and `updated_at`, set by the database."""
+
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
+    )
 
 
 @lru_cache

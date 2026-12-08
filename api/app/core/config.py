@@ -3,7 +3,7 @@
 from functools import lru_cache
 from typing import Literal
 
-from pydantic import Field
+from pydantic import SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -16,9 +16,15 @@ class Settings(BaseSettings):
 
     # SQLAlchemy URL, e.g. postgresql+asyncpg://user:password@host:5432/dbname
     database_url: str
-    # All tables live in this schema, separate from anything else in the database.
-    db_schema: str = Field(default="app", pattern=r"^[a-z_][a-z0-9_]*$")
     db_pool_size: int = 5
+
+    # Login tokens are issued by the identity provider (Supabase Auth) and
+    # verified here. Set AUTH_JWKS_URL for projects that sign with a key pair,
+    # or AUTH_JWT_SECRET for projects that still sign with a shared secret.
+    auth_jwks_url: str | None = None
+    auth_jwt_secret: SecretStr | None = None
+    auth_issuer: str | None = None
+    auth_audience: str | None = "authenticated"
 
 
 @lru_cache

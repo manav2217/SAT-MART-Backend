@@ -9,12 +9,12 @@ from sqlalchemy.ext.asyncio import create_async_engine
 from sqlalchemy.pool import NullPool
 
 from app.core.config import get_settings
-from app.core.db import Base
+from app.core.db import SCHEMA
 
-# Model modules must be imported here so their tables are known to `Base.metadata`.
+# Importing Base from app.models registers every table on its metadata.
+from app.models import Base
 
 settings = get_settings()
-schema = settings.db_schema
 
 
 def include_name(
@@ -24,19 +24,18 @@ def include_name(
 ) -> bool:
     """Only look at our own schema; ignore everything else in the database."""
     if type_ == "schema":
-        return name == schema
+        return name == SCHEMA
     return True
 
 
 def run_migrations(connection: Connection) -> None:
-    # The schema name is validated in Settings, so it is safe to place in SQL.
-    connection.execute(text(f'CREATE SCHEMA IF NOT EXISTS "{schema}"'))
+    connection.execute(text(f'CREATE SCHEMA IF NOT EXISTS "{SCHEMA}"'))
     connection.commit()
 
     context.configure(
         connection=connection,
         target_metadata=Base.metadata,
-        version_table_schema=schema,
+        version_table_schema=SCHEMA,
         include_schemas=True,
         include_name=include_name,
         compare_type=True,

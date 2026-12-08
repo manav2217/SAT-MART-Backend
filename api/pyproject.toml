@@ -10,6 +10,7 @@ dependencies = [
     "asyncpg>=0.30",
     "alembic>=1.14",
     "pydantic-settings>=2.6",
+    "pyjwt[crypto]>=2.10",
 ]
 
 [dependency-groups]
@@ -33,6 +34,8 @@ select = ["E", "F", "I", "UP", "B", "SIM", "ASYNC", "S", "RUF"]
 
 [tool.ruff.lint.per-file-ignores]
 "tests/**" = ["S101"]
+# conftest sets environment variables before importing the app.
+"tests/conftest.py" = ["S101", "E402"]
 
 [tool.pyright]
 include = ["app", "tests", "migrations"]
