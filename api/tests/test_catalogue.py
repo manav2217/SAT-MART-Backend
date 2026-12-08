@@ -1,5 +1,6 @@
 """Catalogue: what customers can browse, what staff can change, and store isolation."""
 
+from decimal import Decimal
 from typing import Any
 
 import pytest
@@ -80,6 +81,7 @@ async def test_customers_browse_without_signing_in(
                 "mrp_paise": 2800,
                 "price_paise": 2700,
                 "in_stock": True,
+                "low_stock_qty": "5.000",
                 "is_featured": False,
                 "image_url": None,
             }
@@ -136,6 +138,133 @@ async def test_items_come_in_pages(api: AsyncClient, db_session: AsyncSession) -
 
     assert seen == ["Atta", "Besan", "Besan", "Chana", "Dal"]
     assert pages == 3
+
+
+async def pages_of(api: AsyncClient, url: str, **params: str) -> list[list[str]]:
+    """Item names page by page, following the cursor to the end."""
+    pages: list[list[str]] = []
+    cursor: str | None = None
+    while True:
+        body = (await api.get(url, params=params | ({"cursor": cursor} if cursor else {}))).json()
+        pages.append([item["name"] for item in body["items"]])
+        cursor = body["next_cursor"]
+        if cursor is None:
+            return pages
+
+
+async def test_items_sort_by_price_across_pages(api: AsyncClient, db_session: AsyncSession) -> None:
+    shop = await make_shop(db_session, "sat-mart")
+    for name, price in [
+        ("Dal", 9000),
+        ("Atta", 4000),
+        ("Chana", 9000),
+        ("Besan", 4000),
+        ("Ghee", 60000),
+    ]:
+        await add_item(db_session, shop, name, price_paise=price, mrp_paise=price)
+    url = f"{shop.public}/items"
+
+    cheapest = await pages_of(api, url, sort="price_asc", limit="2")
+    dearest = await pages_of(api, url, sort="price_desc", limit="2")
+
+    # Equal prices come by name in both directions, and no row is lost or
+    # repeated where a page ends between two items of the same price.
+    assert cheapest == [["Atta", "Besan"], ["Chana", "Dal"], ["Ghee"]]
+    assert dearest == [["Ghee", "Chana"], ["Dal", "Atta"], ["Besan"]]
+
+
+async def test_a_cursor_from_another_sort_order_is_refused(
+    api: AsyncClient, db_session: AsyncSession
+) -> None:
+    shop = await make_shop(db_session, "sat-mart")
+    for name in ["Atta", "Besan", "Chana"]:
+        await add_item(db_session, shop, name)
+    url = f"{shop.public}/items"
+    by_name = (await api.get(url, params={"limit": "1"})).json()["next_cursor"]
+    by_price = (await api.get(url, params={"limit": "1", "sort": "price_asc"})).json()[
+        "next_cursor"
+    ]
+
+    for params in [
+        {"cursor": by_name, "sort": "price_desc"},
+        {"cursor": by_price},
+        {"sort": "cheapest"},
+    ]:
+        response = await api.get(url, params=params)
+        assert response.status_code == 422, params
+
+
+async def test_items_are_fetched_by_id_for_a_saved_cart(
+    api: AsyncClient, db_session: AsyncSession
+) -> None:
+    shop = await make_shop(db_session, "sat-mart")
+    other = await make_shop(db_session, "other-mart")
+    salt = await add_item(db_session, shop, "Salt")
+    sugar = await add_item(db_session, shop, "Sugar")
+    await add_item(db_session, shop, "Tea")
+    hidden = await add_item(db_session, shop, "Hidden", is_active=False)
+    theirs = await add_item(db_session, other, "Theirs")
+    url = f"{shop.public}/items"
+
+    wanted = [str(i.id) for i in (sugar, salt, hidden, theirs)]
+    found = await api.get(url, params={"ids": wanted})
+
+    # What is no longer on sale, or belongs to another shop, is left out.
+    assert [item["name"] for item in found.json()["items"]] == ["Salt", "Sugar"]
+    assert (await api.get(url, params={"ids": ["not-an-id"]})).status_code == 422
+    too_many = [str(salt.id)] * 101
+    assert (await api.get(url, params={"ids": too_many})).status_code == 422
+
+
+async def test_items_are_counted_with_the_same_filters_as_the_list(
+    api: AsyncClient, db_session: AsyncSession
+) -> None:
+    shop = await make_shop(db_session, "sat-mart")
+    other = await make_shop(db_session, "other-mart")
+    kirana = await add_category(db_session, shop, "Kirana")
+    await add_item(db_session, shop, "Tata Salt", category_id=kirana.id, is_featured=True)
+    await add_item(db_session, shop, "Tata Tea", category_id=kirana.id)
+    await add_item(db_session, shop, "Soap")
+    await add_item(db_session, shop, "Hidden", is_active=False)
+    await add_item(db_session, other, "Tata Salt")
+    url = f"{shop.public}/items/count"
+
+    async def count(**params: str) -> int:
+        response = await api.get(url, params=params)
+        assert response.status_code == 200
+        return response.json()["count"]
+
+    assert await count() == 3
+    assert await count(category_id=str(kirana.id)) == 2
+    assert await count(featured="true") == 1
+    assert await count(q="tata") == 2
+    assert await count(q="nothing like this") == 0
+    assert (await api.get(f"{other.public}/items/count")).json() == {"count": 1}
+
+
+@pytest.mark.parametrize(
+    ("stock", "reserved", "shown"),
+    [
+        ("3", "0", "3.000"),
+        ("10", "0", "10.000"),
+        ("11", "0", None),
+        ("12", "4", "8.000"),
+        ("0", "0", None),
+    ],
+)
+async def test_customers_are_told_how_many_are_left_only_when_few_are(
+    api: AsyncClient, db_session: AsyncSession, stock: str, reserved: str, shown: str | None
+) -> None:
+    shop = await make_shop(db_session, "sat-mart")
+    item = await add_item(
+        db_session, shop, "Ghee", stock=Decimal(stock), reserved=Decimal(reserved)
+    )
+
+    body = (await api.get(f"{shop.public}/items/{item.id}")).json()
+
+    left = body["low_stock_qty"]
+    assert (left and Decimal(left)) == (shown and Decimal(shown))
+    assert body["in_stock"] is (stock != "0")
 
 
 @pytest.mark.parametrize("cursor", ["nonsense", "W10", "WyJhIiwibm90LWEtdXVpZCJd"])

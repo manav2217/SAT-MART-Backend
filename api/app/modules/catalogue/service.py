@@ -129,6 +129,15 @@ def in_stock(item: Item) -> bool:
     return item.available > Decimal(0)
 
 
+# At or below this many left, customers are told the number.
+LOW_STOCK_SHOWN_AT = Decimal(10)
+
+
+def low_stock_qty(item: Item) -> Decimal | None:
+    left = item.available
+    return left if Decimal(0) < left <= LOW_STOCK_SHOWN_AT else None
+
+
 # --- banners ----------------------------------------------------------------
 
 

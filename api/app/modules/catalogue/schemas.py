@@ -62,8 +62,16 @@ class ItemOut(BaseModel):
     mrp_paise: int
     price_paise: int
     in_stock: bool
+    # How many are left, only when few are: the app shows "Only 3 left" and
+    # stops the cart there. Null when there is plenty, or none. The exact stock
+    # of a well-stocked item is the shop's business.
+    low_stock_qty: Decimal | None = None
     is_featured: bool
     image_url: str | None
+
+
+class ItemCount(BaseModel):
+    count: int
 
 
 class BannerOut(BaseModel):

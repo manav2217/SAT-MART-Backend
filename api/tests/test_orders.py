@@ -791,3 +791,15 @@ async def test_the_expiry_job_is_reachable_only_with_the_tasks_token(
 
     assert (done.status_code, done.json()) == (200, {"expired": 1})
     assert await reserved(db_session, salt) == 0
+
+
+def test_the_api_description_declares_both_answers_to_placing_an_order() -> None:
+    """A generated client refuses any status the description does not list."""
+    from app.main import create_app
+
+    post = create_app().openapi()["paths"]["/v1/stores/{store_id}/orders"]["post"]
+
+    assert set(post["responses"]) >= {"200", "201"}
+    for status in ("200", "201"):
+        schema = post["responses"][status]["content"]["application/json"]["schema"]
+        assert schema == {"$ref": "#/components/schemas/OrderOut"}

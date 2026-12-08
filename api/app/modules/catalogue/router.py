@@ -15,7 +15,7 @@ from app.core.errors import not_found
 from app.core.pagination import Page, decode_cursor, encode_cursor, invalid_cursor
 from app.modules.catalogue import repository, service
 from app.modules.catalogue.models import Banner, Category, Item, ItemSource
-from app.modules.catalogue.repository import ItemFilter
+from app.modules.catalogue.repository import After, ItemFilter, ItemSort
 from app.modules.catalogue.schemas import (
     AdminBanner,
     AdminCategory,
@@ -26,6 +26,7 @@ from app.modules.catalogue.schemas import (
     CategoryCreate,
     CategoryOut,
     CategoryPatch,
+    ItemCount,
     ItemCreate,
     ItemOut,
     ItemPatch,
@@ -44,6 +45,7 @@ Manager = Annotated[StoreContext, Depends(require(Permission.CATALOGUE_MANAGE))]
 
 Limit = Annotated[int, Query(ge=1, le=100)]
 Search = Annotated[str | None, Query(min_length=1, max_length=100)]
+Ids = Annotated[list[UUID] | None, Query(max_length=100)]
 
 
 def _url(media: MediaStorage, path: str | None) -> str | None:
@@ -71,6 +73,7 @@ def _item_out(item: Item, media: MediaStorage) -> ItemOut:
         mrp_paise=item.mrp_paise,
         price_paise=item.price_paise,
         in_stock=service.in_stock(item),
+        low_stock_qty=service.low_stock_qty(item),
         is_featured=item.is_featured,
         image_url=_url(media, item.image_path),
     )
@@ -123,23 +126,31 @@ def _admin_banner(banner: Banner, media: MediaStorage) -> AdminBanner:
     )
 
 
-def _after(cursor: str | None) -> tuple[str, UUID] | None:
+def _after(cursor: str | None, sort: ItemSort = ItemSort.NAME) -> After | None:
+    """A cursor made under one sort order is refused under another."""
     if cursor is None:
         return None
-    name, item_id = decode_cursor(cursor, 2)
+    by_price = sort is not ItemSort.NAME
+    *price, name, item_id = decode_cursor(cursor, 3 if by_price else 2)
     if not isinstance(name, str) or not isinstance(item_id, str):
         raise invalid_cursor()
     try:
-        return name, UUID(item_id)
+        uuid = UUID(item_id)
     except ValueError as exc:
         raise invalid_cursor() from exc
+    if not by_price:
+        return name, uuid
+    if type(price[0]) is not int:
+        raise invalid_cursor()
+    return price[0], name, uuid
 
 
-def _next_cursor(rows: list[Item], limit: int) -> str | None:
+def _next_cursor(rows: list[Item], limit: int, sort: ItemSort = ItemSort.NAME) -> str | None:
     if len(rows) <= limit:
         return None
     last = rows[limit - 1]
-    return encode_cursor([last.name, str(last.id)])
+    key = [last.name, str(last.id)]
+    return encode_cursor(key if sort is ItemSort.NAME else [last.price_paise, *key])
 
 
 # --- customer app -----------------------------------------------------------
@@ -159,18 +170,42 @@ async def list_items(
     category_id: UUID | None = None,
     q: Search = None,
     featured: bool | None = None,
+    ids: Ids = None,
+    sort: ItemSort = ItemSort.NAME,
     limit: Limit = 50,
     cursor: str | None = None,
 ) -> Page[ItemOut]:
-    """Items on sale, ordered by name. `q` matches part of the name, or a whole barcode."""
-    filters = ItemFilter(category_id=category_id, search=q, featured=featured, only_visible=True)
+    """Items on sale. `q` matches part of the name, or a whole barcode.
+
+    `ids` asks for particular items (a saved cart, a past order); ones no longer
+    on sale are simply left out. Keep `sort` the same from page to page.
+    """
+    filters = ItemFilter(
+        category_id=category_id, search=q, featured=featured, ids=ids, only_visible=True
+    )
     rows = list(
-        await repository.list_items(session, shop, filters, after=_after(cursor), limit=limit)
+        await repository.list_items(
+            session, shop, filters, after=_after(cursor, sort), limit=limit, sort=sort
+        )
     )
     return Page(
         items=[_item_out(item, media) for item in rows[:limit]],
-        next_cursor=_next_cursor(rows, limit),
+        next_cursor=_next_cursor(rows, limit, sort),
     )
+
+
+# Declared before /items/{item_id}, which would otherwise take "count" for an id.
+@router.get("/stores/{store_id}/items/count")
+async def count_items(
+    shop: Shop,
+    session: Session,
+    category_id: UUID | None = None,
+    q: Search = None,
+    featured: bool | None = None,
+) -> ItemCount:
+    """How many items on sale match, for "128 items" above a list."""
+    filters = ItemFilter(category_id=category_id, search=q, featured=featured, only_visible=True)
+    return ItemCount(count=await repository.count_items(session, shop, filters))
 
 
 @router.get("/stores/{store_id}/items/{item_id}")

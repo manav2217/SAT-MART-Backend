@@ -79,7 +79,7 @@ The full, always current list is at http://localhost:8000/docs.
 
 | Area | Paths | Who |
 |---|---|---|
-| Browse a shop | `GET /v1/stores/{store_id}/categories`, `/items`, `/items/{id}`, `/banners` | Anyone, no login |
+| Browse a shop | `GET /v1/stores/{store_id}/categories`, `/items` (`q`, `category_id`, `featured`, `ids`, `sort=name\|price_asc\|price_desc`), `/items/count`, `/items/{id}`, `/banners` | Anyone, no login |
 | Manage the catalogue | `/v1/admin/stores/{store_id}/categories`, `/items`, `/banners`, `/images` | Owner, manager, staff |
 | Store and checkout rules | `GET /v1/stores/{store_id}` | Anyone, no login |
 | Address book | `/v1/me/addresses` | The signed-in customer |

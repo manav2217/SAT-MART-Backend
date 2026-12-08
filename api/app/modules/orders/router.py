@@ -39,7 +39,19 @@ async def order_out(session: AsyncSession, order: Order) -> OrderOut:
     )
 
 
-@router.post("/stores/{store_id}/orders", status_code=201, dependencies=[Depends(deliver_soon)])
+@router.post(
+    "/stores/{store_id}/orders",
+    status_code=201,
+    # Generated clients accept only the statuses listed here, so the replay's
+    # 200 has to be declared or a successful retry looks like a failure.
+    responses={
+        200: {
+            "model": OrderOut,
+            "description": "The order this Idempotency-Key already made. Nothing new was placed.",
+        }
+    },
+    dependencies=[Depends(deliver_soon)],
+)
 async def place_order(
     shop: Annotated[PublicStore, Depends(get_public_store)],
     user: CurrentUser,
