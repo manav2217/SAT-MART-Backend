@@ -87,6 +87,17 @@ The full, always current list is at http://localhost:8000/docs.
 | My orders | `GET /v1/orders`, `/orders/{id}`, `POST /orders/{id}/cancel` | The signed-in customer |
 | Pay online | `POST /v1/orders/{id}/payment`, `/payment/verify` | The signed-in customer |
 | Store settings | `/v1/admin/stores/{store_id}/settings` | Read: all staff. Change: owner, manager |
+| Run the shop's orders | `/v1/admin/stores/{store_id}/orders`, `/orders/{id}`, `/orders/{id}/status`, `/payment-received` | Owner, manager, staff |
+| Record a refund | `POST /v1/admin/stores/{store_id}/orders/{id}/refunded` | Owner, manager |
+| Delivery screen | `/v1/admin/stores/{store_id}/deliveries`, `POST /deliveries/{order_id}` | All staff, delivery included |
+| Overview numbers | `GET /v1/admin/stores/{store_id}/stats` | Owner, manager, staff |
+| Dashboard notifications | `/v1/admin/stores/{store_id}/notifications`, `/notifications/read` | Owner, manager, staff |
+| Staff | `/v1/admin/stores/{store_id}/members`, `/members/{user_id}`, `/invitations` | Read: owner, manager. Change: owner |
+| Join a store | `GET /v1/me/invitations`, `POST /v1/me/invitations/{id}/accept` | The invited person |
+| My name | `PATCH /v1/me` | Any signed-in user |
+| Push notifications on this device | `PUT /v1/me/devices`, `POST /v1/me/devices/unregister` | Any signed-in user |
+| Report an app error | `POST /v1/app-errors` | Anyone, login optional |
+| Read app errors | `GET /v1/admin/stores/{store_id}/app-errors` | Owner |
 | Sync history | `GET /v1/admin/stores/{store_id}/sync-runs` | Owner, manager, staff |
 | Agent keys | `/v1/admin/stores/{store_id}/agent-keys` | Owner |
 | Upload from billing software | `/v1/agent/…` | A sync agent, with its key |
@@ -152,19 +163,98 @@ and frees its stock. Money that arrives for a cancelled order does not bring
 it back; the order's `payment_status` becomes `refund_pending` for staff to
 refund.
 
-**The scheduled job.** Call this every few minutes (Cloud Scheduler in
-production), with the `TASKS_TOKEN` as a bearer token:
+**Scheduled jobs.** A scheduler (Cloud Scheduler in production) calls these
+with the `TASKS_TOKEN` as a bearer token:
+
+| Path | How often | What it does |
+|---|---|---|
+| `/internal/tasks/expire-orders` | every few minutes | Cancels unpaid online orders that ran out of time |
+| `/internal/tasks/deliver-notifications` | every minute | Sends queued push notifications, retries failed ones |
+| `/internal/tasks/cleanup` | once a day | Deletes app error reports older than 30 days and delivered notifications older than 7 |
 
 ```bash
 curl -X POST -H "Authorization: Bearer $TASKS_TOKEN" https://YOUR-API-ADDRESS/internal/tasks/expire-orders
 ```
 
-`uv run python -m app.cli expire-orders` does the same from a terminal.
+`uv run python -m app.cli expire-orders` does the first from a terminal.
 
 **Razorpay webhook setup.** In Razorpay's dashboard add the webhook
 `https://YOUR-API-ADDRESS/v1/webhooks/razorpay` with the events
 `payment.captured`, `payment.failed` and `order.paid`, and put the same secret
 in `RAZORPAY_WEBHOOK_SECRET`.
+
+## Running the shop
+
+**Orders.** Staff move an order one step at a time with
+`POST …/orders/{id}/status` (`{"status": "confirmed"}`), or cancel it with an
+optional `note`. Asking for the status an order already has changes nothing,
+so a double tap is harmless. An order still waiting for an online payment
+cannot be moved on by staff, only cancelled; it is left out of the order list
+unless `status=pending_payment` is asked for.
+
+**Money.** Completing a cash order does not mark it paid:
+`POST …/payment-received` (or the delivery person's `cash_received`) does.
+Cancelling a paid order sets `payment_status` to `refund_pending`. The refund
+itself is made by hand in Razorpay's dashboard or in cash; an owner or manager
+then records it with `POST …/refunded`. These show in the order's `history`
+as entries whose `from_status` and `to_status` are equal.
+
+**Delivery staff** see only home-delivery orders that are packed, on their
+way, or delivered in the last 24 hours, and have three actions on them:
+`out_for_delivery`, `delivered`, `cash_received`. Each is safe to send twice.
+
+**Staff.** The API never creates logins or handles passwords. The owner
+invites an email address with a role; that person signs in to the dashboard
+with that address, sees the invitation and accepts it. No email is sent by
+the API: the owner tells them. This relies on the identity provider only
+putting a *confirmed* email address into its tokens (Supabase: keep "Confirm
+email" switched on). Nobody can change or remove their own access, and a
+store always keeps at least one owner.
+
+**Overview numbers** (`…/stats`) use the store's own timezone for "today" and
+the last seven days. Cancelled orders and online orders that were never paid
+are not counted. Low stock means `stock - reserved` at or below `low_stock_at`
+(default 5).
+
+**App error reports.** The apps post unexpected errors to `/v1/app-errors`.
+It always answers 204. Reports are limited to 30 per person and 60 per
+network address in ten minutes (more are dropped), cut to 2,000 characters,
+and deleted after 30 days. The sender's address is not stored, only a keyed
+fingerprint of it. An owner sees reports sent with their store's id.
+
+## Notifications
+
+When an order changes, two things are written in the same database
+transaction as the change, so they exist exactly when the change does:
+
+- a line in the store's notification list (`…/notifications`) for a new
+  order, a cancellation by the customer, and a refund that is due. The
+  dashboard reads this list; it does not depend on push working;
+- a row in `outbox_events`, the queue of push notifications to send.
+
+Sending happens afterwards: straight after the request when push is set up
+(best effort), and by the `deliver-notifications` job, which is what
+guarantees it. A failed send is retried after 1, 2, 4, 8 and 16 minutes and
+then given up on. A device Firebase reports as gone is forgotten.
+
+| Change | Customer | Owner, manager, staff | Delivery staff |
+|---|---|---|---|
+| Order placed (cash), or paid (online) | | New order | |
+| Confirmed, ready for pickup, out for delivery, completed | Told | | |
+| Packed | Told | | Told, for home delivery |
+| Cancelled by the customer | | Told | |
+| Cancelled by the store or unpaid in time | Told | | |
+| Paid order cancelled | | Refund needed | |
+
+The wording is in `app/modules/notifications/messages.py`.
+
+**Devices.** An app calls `PUT /v1/me/devices` with its Firebase token (or
+installation id) after sign-in and whenever the token changes, and
+`POST /v1/me/devices/unregister` on sign-out. A token belongs to whoever
+registered it last. Only staff can register a device for the dashboard.
+
+**Not here:** login text messages (OTP) are sent by the identity provider,
+not by this API.
 
 ## Sync agent
 
@@ -239,6 +329,8 @@ running outside Docker, put them in `api/.env` (ignored by git).
 | `RAZORPAY_KEY_ID` | for online payments | | Without the key pair, shops can only take cash |
 | `RAZORPAY_KEY_SECRET` | for online payments | | Store as a secret |
 | `RAZORPAY_WEBHOOK_SECRET` | for online payments | | Signs Razorpay's webhook calls. Without it the webhook refuses everything. Store as a secret |
+| `FCM_SERVICE_ACCOUNT` | for push notifications | | The Firebase service account's JSON, as text. Without it nothing is pushed; the dashboard's notification list still works. Store as a secret |
+| `DASHBOARD_URL` | no | | Opened when a staff member clicks a browser notification |
 | `TASKS_TOKEN` | in production | | Lets the scheduler call `/internal/tasks/…`. Without it those endpoints answer 404. Store as a secret |
 
 ## Hosting

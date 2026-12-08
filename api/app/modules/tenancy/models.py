@@ -1,11 +1,14 @@
+from datetime import datetime
 from uuid import UUID
 
 from sqlalchemy import (
     BigInteger,
     CheckConstraint,
+    DateTime,
     Enum,
     ForeignKey,
     ForeignKeyConstraint,
+    Index,
     String,
     UniqueConstraint,
     true,
@@ -101,3 +104,38 @@ class StoreSettings(TimestampMixin, Base):
     delivery_pincodes: Mapped[list[str]] = mapped_column(ARRAY(String(10)), server_default="{}")
     # How long a customer has to pay for an online order before it is cancelled.
     payment_window_minutes: Mapped[int] = mapped_column(server_default="15")
+
+
+class Invitation(TimestampMixin, Base):
+    """An offer of a role in a store, made to an email address.
+
+    The person signs in with the identity provider under that address and
+    accepts. The API never creates logins or handles passwords.
+    """
+
+    __tablename__ = "invitations"
+    __table_args__ = (
+        ForeignKeyConstraint(["store_id", "tenant_id"], [Store.id, Store.tenant_id]),
+        Index("ix_invitations_store_id", "store_id"),
+        Index("ix_invitations_email", "email"),
+    )
+
+    id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid7)
+    tenant_id: Mapped[UUID] = mapped_column(ForeignKey(Tenant.id))
+    store_id: Mapped[UUID] = mapped_column()
+    # Always stored in lower case.
+    email: Mapped[str] = mapped_column(String(320))
+    role: Mapped[Role] = mapped_column(
+        Enum(
+            Role,
+            name="invitation_role",
+            native_enum=False,
+            length=20,
+            create_constraint=True,
+            values_callable=enum_values,
+        )
+    )
+    invited_by: Mapped[UUID] = mapped_column(ForeignKey(User.id))
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    accepted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))

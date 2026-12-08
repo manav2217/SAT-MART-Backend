@@ -18,6 +18,7 @@ from app.modules.addresses.router import get_own_address
 from app.modules.catalogue import stock
 from app.modules.catalogue.models import Item
 from app.modules.identity.models import User
+from app.modules.notifications import hooks as notify
 from app.modules.orders import repository, state
 from app.modules.orders.models import (
     Actor,
@@ -29,7 +30,7 @@ from app.modules.orders.models import (
     PaymentMethod,
     PaymentStatus,
 )
-from app.modules.orders.schemas import OrderCreate
+from app.modules.orders.schemas import DeliveryAction, OrderCreate
 from app.modules.tenancy import rules as store_rules
 from app.modules.tenancy.context import StoreScope
 
@@ -228,6 +229,7 @@ async def place_order(
         )
     )
     await stock.reserve(session, wanted)
+    notify.order_status_changed(session, order, None, Actor.CUSTOMER)
     await session.flush()
     await session.refresh(order)
     return Placed(order=order, created=True)
@@ -271,6 +273,8 @@ async def transition(
     if target is OrderStatus.CANCELLED and order.payment_status is PaymentStatus.PAID:
         # The customer has paid for something they will not get.
         order.payment_status = PaymentStatus.REFUND_PENDING
+        if order.payment_method is PaymentMethod.ONLINE:
+            notify.refund_needed(session, order)
 
     session.add(
         OrderEvent(
@@ -282,6 +286,7 @@ async def transition(
             note=note,
         )
     )
+    notify.order_status_changed(session, order, previous, actor)
     await session.flush()
 
 
@@ -326,3 +331,111 @@ async def expire_unpaid_orders(
             note="Not paid in time",
         )
     return len(overdue)
+
+
+# --- staff ------------------------------------------------------------------
+
+
+def _payment_note(session: AsyncSession, order: Order, user_id: UUID, note: str) -> None:
+    """A history entry that is about money, not a change of status."""
+    session.add(
+        OrderEvent(
+            order_id=order.id,
+            from_status=order.status,
+            to_status=order.status,
+            actor=Actor.STAFF,
+            actor_user_id=user_id,
+            note=note,
+        )
+    )
+
+
+async def staff_set_status(
+    session: AsyncSession,
+    shop: StoreScope,
+    order_id: UUID,
+    target: OrderStatus,
+    *,
+    user_id: UUID,
+    note: str | None = None,
+) -> Order:
+    order = await repository.get_store_order(session, shop, order_id, lock=True)
+    if order is None:
+        raise not_found("order")
+    if order.status is target:
+        # A second tap, or two people at once: already done.
+        return order
+    if order.status is OrderStatus.PENDING_PAYMENT and target is not OrderStatus.CANCELLED:
+        raise _refuse(
+            "order.awaiting_payment",
+            "This order has not been paid yet",
+            "It moves on by itself when the payment arrives. It can only be cancelled.",
+        )
+    await transition(session, order, target, actor=Actor.STAFF, actor_user_id=user_id, note=note)
+    return order
+
+
+async def _take_cash(session: AsyncSession, order: Order, user_id: UUID) -> None:
+    if order.payment_status is PaymentStatus.PAID:
+        return
+    if order.payment_method is not PaymentMethod.COD:
+        raise _refuse("order.not_cash", "This order is paid online, not in cash")
+    if order.status is OrderStatus.CANCELLED or order.payment_status is not PaymentStatus.PENDING:
+        raise _refuse("order.no_payment_due", "No payment is due for this order")
+    order.payment_status = PaymentStatus.PAID
+    _payment_note(session, order, user_id, "Cash received")
+    await session.flush()
+
+
+async def staff_cash_received(
+    session: AsyncSession, shop: StoreScope, order_id: UUID, *, user_id: UUID
+) -> Order:
+    order = await repository.get_store_order(session, shop, order_id, lock=True)
+    if order is None:
+        raise not_found("order")
+    await _take_cash(session, order, user_id)
+    return order
+
+
+async def staff_mark_refunded(
+    session: AsyncSession, shop: StoreScope, order_id: UUID, *, user_id: UUID
+) -> Order:
+    """Records that the money was given back. The refund itself is made by hand."""
+    order = await repository.get_store_order(session, shop, order_id, lock=True)
+    if order is None:
+        raise not_found("order")
+    if order.payment_status is PaymentStatus.REFUNDED:
+        return order
+    if order.payment_status is not PaymentStatus.REFUND_PENDING:
+        raise _refuse("order.no_refund_due", "No refund is due for this order")
+    order.payment_status = PaymentStatus.REFUNDED
+    _payment_note(session, order, user_id, "Refund made")
+    await session.flush()
+    return order
+
+
+async def delivery_action(
+    session: AsyncSession,
+    shop: StoreScope,
+    order_id: UUID,
+    action: DeliveryAction,
+    *,
+    user_id: UUID,
+) -> Order:
+    """The three things a delivery person does. Only for orders on the delivery screen."""
+    order = await repository.get_delivery(session, shop, order_id, lock=True)
+    if order is None:
+        raise not_found("order")
+    if action is DeliveryAction.CASH_RECEIVED:
+        if order.status is OrderStatus.PACKED:
+            raise _refuse("order.not_out_yet", "Take the order out for delivery first")
+        await _take_cash(session, order, user_id)
+        return order
+    target = (
+        OrderStatus.OUT_FOR_DELIVERY
+        if action is DeliveryAction.OUT_FOR_DELIVERY
+        else OrderStatus.COMPLETED
+    )
+    if order.status is not target:
+        await transition(session, order, target, actor=Actor.STAFF, actor_user_id=user_id)
+    return order

@@ -1,3 +1,4 @@
+import enum
 from datetime import datetime
 from decimal import Decimal
 from typing import Annotated, Any
@@ -5,7 +6,13 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from app.modules.orders.models import Fulfillment, OrderStatus, PaymentMethod, PaymentStatus
+from app.modules.orders.models import (
+    Actor,
+    Fulfillment,
+    OrderStatus,
+    PaymentMethod,
+    PaymentStatus,
+)
 
 MAX_LINES = 100
 MAX_QTY = 1000
@@ -68,3 +75,45 @@ class OrderOut(OrderSummary):
     # Online orders waiting for payment: pay before this time.
     payment_expires_at: datetime | None
     items: list[OrderLineOut]
+
+
+# --- staff ------------------------------------------------------------------
+
+
+class StaffOrderSummary(OrderSummary):
+    customer_name: str | None
+    customer_phone: str | None
+
+
+class OrderEventOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    # Equal when the entry is about payment, not a change of status.
+    from_status: OrderStatus | None
+    to_status: OrderStatus
+    actor: Actor
+    actor_user_id: UUID | None
+    note: str | None
+    created_at: datetime
+
+
+class StaffOrderOut(OrderOut):
+    history: list[OrderEventOut]
+
+
+class StatusChange(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True)
+
+    status: OrderStatus
+    # Shown in the order's history, e.g. why it was cancelled.
+    note: Annotated[str | None, Field(max_length=300)] = None
+
+
+class DeliveryAction(enum.StrEnum):
+    OUT_FOR_DELIVERY = "out_for_delivery"
+    DELIVERED = "delivered"
+    CASH_RECEIVED = "cash_received"
+
+
+class DeliveryActionIn(BaseModel):
+    action: DeliveryAction

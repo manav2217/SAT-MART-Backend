@@ -17,6 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.errors import AppError, not_found
 from app.modules.identity.models import User
+from app.modules.notifications import hooks as notify
 from app.modules.orders import repository as order_repository
 from app.modules.orders import service as order_service
 from app.modules.orders.models import Actor, Order, OrderStatus, PaymentMethod, PaymentStatus
@@ -225,6 +226,7 @@ async def mark_paid(
         # The money arrived after the order was cancelled or ran out of time.
         # The order stays cancelled (its stock may be gone); staff refund it.
         order.payment_status = PaymentStatus.REFUND_PENDING
+        notify.refund_needed(session, order)
     else:
         order.payment_status = PaymentStatus.PAID
     await session.flush()

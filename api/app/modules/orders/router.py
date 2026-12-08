@@ -1,4 +1,4 @@
-"""Orders, as the customer sees them. Staff order management comes in milestone 4."""
+"""Orders, as the customer sees them. The staff side is in `admin.py`."""
 
 import re
 from typing import Annotated
@@ -11,6 +11,7 @@ from app.core.db import get_session
 from app.core.errors import AppError, not_found
 from app.core.pagination import Page
 from app.modules.identity.deps import CurrentUser
+from app.modules.notifications.kick import deliver_soon
 from app.modules.orders import repository, service
 from app.modules.orders.models import Order
 from app.modules.orders.schemas import OrderCreate, OrderLineOut, OrderOut, OrderSummary
@@ -38,7 +39,7 @@ async def order_out(session: AsyncSession, order: Order) -> OrderOut:
     )
 
 
-@router.post("/stores/{store_id}/orders", status_code=201)
+@router.post("/stores/{store_id}/orders", status_code=201, dependencies=[Depends(deliver_soon)])
 async def place_order(
     shop: Annotated[PublicStore, Depends(get_public_store)],
     user: CurrentUser,
@@ -104,7 +105,7 @@ async def read_my_order(user: CurrentUser, order_id: UUID, session: Session) -> 
     return await order_out(session, order)
 
 
-@router.post("/orders/{order_id}/cancel")
+@router.post("/orders/{order_id}/cancel", dependencies=[Depends(deliver_soon)])
 async def cancel_my_order(user: CurrentUser, order_id: UUID, session: Session) -> OrderOut:
     """Cancels an order the store has not started on. Its stock is freed."""
     return await order_out(session, await service.cancel_own_order(session, user, order_id))

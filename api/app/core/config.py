@@ -44,6 +44,12 @@ class Settings(BaseSettings):
     # Signs the webhook Razorpay calls. Set it in Razorpay's webhook settings too.
     razorpay_webhook_secret: SecretStr | None = None
 
+    # Push notifications: the Firebase service account, as its JSON text.
+    # Unset: nothing is pushed; the dashboard's notification list still fills.
+    fcm_service_account: SecretStr | None = None
+    # Opened when a staff member clicks a web notification.
+    dashboard_url: str | None = None
+
     # Lets a scheduler call /internal/tasks/... . Unset: those endpoints do not exist.
     tasks_token: SecretStr | None = None
 

@@ -14,13 +14,18 @@ from app.core.logging import configure_logging
 from app.core.middleware import RequestContextMiddleware
 from app.modules.addresses.router import router as addresses_router
 from app.modules.catalogue.router import router as catalogue_router
+from app.modules.diagnostics.router import router as diagnostics_router
 from app.modules.health.router import router as health_router
 from app.modules.identity.router import router as identity_router
 from app.modules.media.router import router as media_router
+from app.modules.notifications.router import router as notifications_router
+from app.modules.orders.admin import router as staff_orders_router
 from app.modules.orders.router import router as orders_router
 from app.modules.payments.router import router as payments_router
+from app.modules.stats.router import router as stats_router
 from app.modules.sync.router import router as sync_router
 from app.modules.tasks.router import router as tasks_router
+from app.modules.tenancy.members import router as members_router
 from app.modules.tenancy.router import router as tenancy_router
 
 
@@ -48,6 +53,11 @@ def create_app() -> FastAPI:
     v1.include_router(addresses_router)
     v1.include_router(orders_router)
     v1.include_router(payments_router)
+    v1.include_router(staff_orders_router)
+    v1.include_router(members_router)
+    v1.include_router(stats_router)
+    v1.include_router(notifications_router)
+    v1.include_router(diagnostics_router)
     app.include_router(v1)
     app.include_router(tasks_router)
 

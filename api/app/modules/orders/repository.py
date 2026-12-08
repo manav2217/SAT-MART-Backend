@@ -1,7 +1,7 @@
 """Queries for orders.
 
 A customer's own orders are found by user id: the customer is the boundary.
-Staff queries (milestone 4) take a store scope instead.
+Staff queries take a store scope instead.
 """
 
 from collections.abc import Sequence
@@ -9,11 +9,20 @@ from datetime import datetime, timedelta
 from decimal import Decimal
 from uuid import UUID
 
-from sqlalchemy import func, select, text
+from sqlalchemy import ColumnElement, and_, func, or_, select, text
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.modules.orders.models import Order, OrderCounter, OrderItem, OrderStatus
+from app.modules.orders.models import (
+    Fulfillment,
+    Order,
+    OrderCounter,
+    OrderEvent,
+    OrderItem,
+    OrderStatus,
+    PaymentStatus,
+)
+from app.modules.tenancy.context import StoreScope
 
 FIRST_ORDER_NUMBER = 1001
 
@@ -124,5 +133,98 @@ async def lock_overdue_unpaid(
         .order_by(Order.payment_expires_at)
         .limit(limit)
         .with_for_update(skip_locked=True)
+    )
+    return result.all()
+
+
+# --- staff ------------------------------------------------------------------
+
+
+def _in_store(scope: StoreScope) -> ColumnElement[bool]:
+    return and_(Order.tenant_id == scope.tenant_id, Order.store_id == scope.store_id)
+
+
+async def get_store_order(
+    session: AsyncSession, scope: StoreScope, order_id: UUID, *, lock: bool = False
+) -> Order | None:
+    query = select(Order).where(_in_store(scope), Order.id == order_id)
+    if lock:
+        query = query.with_for_update().execution_options(populate_existing=True)
+    return await session.scalar(query)
+
+
+async def list_store_orders(
+    session: AsyncSession,
+    scope: StoreScope,
+    *,
+    statuses: Sequence[OrderStatus],
+    fulfillment: Fulfillment | None,
+    payment_status: PaymentStatus | None,
+    search: str | None,
+    before: UUID | None,
+    limit: int,
+) -> Sequence[Order]:
+    """Newest first. Orders still waiting for payment are listed only when asked for."""
+    query = select(Order).where(_in_store(scope))
+    if statuses:
+        query = query.where(Order.status.in_(statuses))
+    else:
+        query = query.where(Order.status != OrderStatus.PENDING_PAYMENT)
+    if fulfillment is not None:
+        query = query.where(Order.fulfillment == fulfillment)
+    if payment_status is not None:
+        query = query.where(Order.payment_status == payment_status)
+    if search:
+        digits = "".join(ch for ch in search if ch.isdigit())
+        matches = [Order.customer_name.icontains(search, autoescape=True)]
+        if digits:
+            matches.append(Order.customer_phone.contains(digits, autoescape=True))
+            if len(digits) <= 9:
+                matches.append(Order.order_no == int(digits))
+        query = query.where(or_(*matches))
+    if before is not None:
+        query = query.where(Order.id < before)
+    result = await session.scalars(query.order_by(Order.id.desc()).limit(limit + 1))
+    return result.all()
+
+
+async def list_events(session: AsyncSession, order_id: UUID) -> Sequence[OrderEvent]:
+    result = await session.scalars(
+        select(OrderEvent).where(OrderEvent.order_id == order_id).order_by(OrderEvent.id)
+    )
+    return result.all()
+
+
+# How long a delivered order stays on the delivery screen.
+DELIVERED_SHOWN_FOR = timedelta(hours=24)
+
+
+def on_delivery_screen() -> ColumnElement[bool]:
+    """Home-delivery orders that are ready to go out, on their way, or just delivered."""
+    return and_(
+        Order.fulfillment == Fulfillment.DELIVERY,
+        or_(
+            Order.status.in_((OrderStatus.PACKED, OrderStatus.OUT_FOR_DELIVERY)),
+            and_(
+                Order.status == OrderStatus.COMPLETED,
+                Order.updated_at > func.now() - DELIVERED_SHOWN_FOR,
+            ),
+        ),
+    )
+
+
+async def get_delivery(
+    session: AsyncSession, scope: StoreScope, order_id: UUID, *, lock: bool = False
+) -> Order | None:
+    query = select(Order).where(_in_store(scope), on_delivery_screen(), Order.id == order_id)
+    if lock:
+        query = query.with_for_update().execution_options(populate_existing=True)
+    return await session.scalar(query)
+
+
+async def list_deliveries(session: AsyncSession, scope: StoreScope, limit: int) -> Sequence[Order]:
+    """Oldest first: the order that has waited longest is at the top."""
+    result = await session.scalars(
+        select(Order).where(_in_store(scope), on_delivery_screen()).order_by(Order.id).limit(limit)
     )
     return result.all()
