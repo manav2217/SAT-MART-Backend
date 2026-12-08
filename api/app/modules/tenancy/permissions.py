@@ -14,14 +14,20 @@ class Permission(StrEnum):
     STORE_READ = "store:read"
     MEMBERS_READ = "members:read"
     MEMBERS_MANAGE = "members:manage"
+    CATALOGUE_READ = "catalogue:read"
+    CATALOGUE_MANAGE = "catalogue:manage"
+    SYNC_READ = "sync:read"
+    SYNC_MANAGE = "sync:manage"
 
 
-_EVERYONE = frozenset({Permission.STORE_READ})
+_EVERYONE = frozenset({Permission.STORE_READ, Permission.CATALOGUE_READ})
+_SHOP_FLOOR = _EVERYONE | {Permission.CATALOGUE_MANAGE, Permission.SYNC_READ}
 
 ROLE_PERMISSIONS: dict[Role, frozenset[Permission]] = {
-    Role.OWNER: _EVERYONE | {Permission.MEMBERS_READ, Permission.MEMBERS_MANAGE},
-    Role.MANAGER: _EVERYONE | {Permission.MEMBERS_READ},
-    Role.STAFF: _EVERYONE,
+    Role.OWNER: _SHOP_FLOOR
+    | {Permission.MEMBERS_READ, Permission.MEMBERS_MANAGE, Permission.SYNC_MANAGE},
+    Role.MANAGER: _SHOP_FLOOR | {Permission.MEMBERS_READ},
+    Role.STAFF: _SHOP_FLOOR,
     Role.DELIVERY: _EVERYONE,
 }
 

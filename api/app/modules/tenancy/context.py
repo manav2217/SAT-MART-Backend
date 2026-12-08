@@ -7,7 +7,7 @@ and every tenant-scoped query takes that context as an argument.
 
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
-from typing import Annotated
+from typing import Annotated, Protocol
 from uuid import UUID
 
 from fastapi import Depends
@@ -19,6 +19,40 @@ from app.core.logging import tenant_id_var
 from app.modules.identity.deps import CurrentUser
 from app.modules.tenancy import repository
 from app.modules.tenancy.permissions import Permission, Role, role_allows
+
+
+class StoreScope(Protocol):
+    """Anything that pins a query to one store of one tenant.
+
+    Queries on store-owned tables take a scope as an argument, so they cannot
+    be written without one. A scope is only ever built by a dependency that
+    has checked the caller: staff (`StoreContext`), a sync agent
+    (`AgentContext`), or a public request for an active store (`PublicStore`).
+    """
+
+    @property
+    def tenant_id(self) -> UUID: ...
+
+    @property
+    def store_id(self) -> UUID: ...
+
+
+@dataclass(frozen=True)
+class PublicStore:
+    """An active store, for endpoints customers use without a staff role."""
+
+    tenant_id: UUID
+    store_id: UUID
+
+
+async def get_public_store(
+    store_id: UUID, session: Annotated[AsyncSession, Depends(get_session)]
+) -> PublicStore:
+    store = await repository.get_active_store(session, store_id=store_id)
+    if store is None:
+        raise not_found("store")
+    tenant_id_var.set(str(store.tenant_id))
+    return PublicStore(tenant_id=store.tenant_id, store_id=store.id)
 
 
 @dataclass(frozen=True)

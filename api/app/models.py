@@ -5,7 +5,9 @@ Add each new module's models here.
 """
 
 from app.core.db import Base
+from app.modules.catalogue import models as catalogue_models
 from app.modules.identity import models as identity_models
+from app.modules.sync import models as sync_models
 from app.modules.tenancy import models as tenancy_models
 
-__all__ = ["Base", "identity_models", "tenancy_models"]
+__all__ = ["Base", "catalogue_models", "identity_models", "sync_models", "tenancy_models"]

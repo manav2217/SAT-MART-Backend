@@ -1,0 +1,20 @@
+{
+  "api_url": "https://YOUR-API-ADDRESS",
+  "api_key": "PASTE-THE-AGENT-KEY-ON-THE-SHOP-PC-ONLY",
+  "interval_minutes": 5,
+  "discontinue_missing": true,
+  "skip_zero_price": true,
+  "include": "in_stock_or_ecommerce",
+  "categorize": true,
+  "skip_names": [],
+  "skip_codes": [],
+
+  "source": {
+    "type": "odbc",
+    "connection_string": "DRIVER={ODBC Driver 17 for SQL Server};SERVER=localhost\\SQL2012,1456;DATABASE=ERPDB_xxxx;UID=satmart_sync;PWD=PASTE-READONLY-PASSWORD;Encrypt=no",
+    "query_file": "toc/toc_items.sql",
+    "profile_id": 1,
+    "category_from": "auto",
+    "ecommerce_only": false
+  }
+}

@@ -2,16 +2,21 @@
 
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
+from pathlib import Path
 
 from fastapi import APIRouter, FastAPI
+from fastapi.staticfiles import StaticFiles
 
 from app.core.config import get_settings
 from app.core.db import get_engine
 from app.core.errors import register_error_handlers
 from app.core.logging import configure_logging
 from app.core.middleware import RequestContextMiddleware
+from app.modules.catalogue.router import router as catalogue_router
 from app.modules.health.router import router as health_router
 from app.modules.identity.router import router as identity_router
+from app.modules.media.router import router as media_router
+from app.modules.sync.router import router as sync_router
 from app.modules.tenancy.router import router as tenancy_router
 
 
@@ -33,7 +38,16 @@ def create_app() -> FastAPI:
     v1 = APIRouter(prefix="/v1")
     v1.include_router(identity_router)
     v1.include_router(tenancy_router)
+    v1.include_router(catalogue_router)
+    v1.include_router(media_router)
+    v1.include_router(sync_router)
     app.include_router(v1)
+
+    if settings.media_backend == "local":
+        # Development only. In production images are served by the image host.
+        media_dir = Path(settings.media_local_dir)
+        media_dir.mkdir(parents=True, exist_ok=True)
+        app.mount("/media", StaticFiles(directory=media_dir), name="media")
     return app
 
 

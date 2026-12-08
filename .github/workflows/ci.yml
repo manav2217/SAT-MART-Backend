@@ -54,6 +54,17 @@ jobs:
           DATABASE_URL: ${{ env.TEST_DATABASE_URL }}
         run: uv run alembic check
 
+  agent:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: agent
+    steps:
+      - uses: actions/checkout@v7
+      # The agent's tests need nothing installed: no network, no database.
+      - name: Tests
+        run: python3 -m unittest discover -s tests
+
   image:
     runs-on: ubuntu-latest
     steps:

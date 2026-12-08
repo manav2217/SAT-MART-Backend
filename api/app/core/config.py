@@ -1,9 +1,9 @@
 """Application settings. Every value comes from an environment variable."""
 
 from functools import lru_cache
-from typing import Literal
+from typing import Literal, Self
 
-from pydantic import SecretStr
+from pydantic import SecretStr, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -25,6 +25,26 @@ class Settings(BaseSettings):
     auth_jwt_secret: SecretStr | None = None
     auth_issuer: str | None = None
     auth_audience: str | None = "authenticated"
+
+    # Where uploaded images are kept. "local" writes to MEDIA_LOCAL_DIR and the
+    # API serves them at /media (development only). "supabase" uploads to a
+    # public Supabase Storage bucket.
+    media_backend: Literal["local", "supabase"] = "local"
+    media_local_dir: str = ".media"
+    # Public address that image paths are appended to. Leave unset to use the
+    # default of the chosen backend.
+    media_public_base_url: str | None = None
+    media_bucket: str = "images"
+    supabase_url: str | None = None
+    supabase_service_key: SecretStr | None = None
+
+    @model_validator(mode="after")
+    def _production_needs_a_real_image_host(self) -> Self:
+        # A container's own disk is lost on every deploy and is not shared
+        # between instances, so images kept there would disappear.
+        if self.environment == "production" and self.media_backend == "local":
+            raise ValueError("MEDIA_BACKEND=local cannot be used when ENVIRONMENT=production.")
+        return self
 
 
 @lru_cache

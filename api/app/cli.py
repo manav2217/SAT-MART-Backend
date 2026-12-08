@@ -2,10 +2,14 @@
 
 import argparse
 import asyncio
+from uuid import UUID
 
 from app.core.db import get_engine, get_sessionmaker
 from app.core.errors import AppError
+from app.modules.sync import service as sync_service
+from app.modules.tenancy import repository as tenancy_repository
 from app.modules.tenancy import service as tenancy_service
+from app.modules.tenancy.context import PublicStore
 
 
 async def _create_tenant(args: argparse.Namespace) -> int:
@@ -32,6 +36,27 @@ async def _create_tenant(args: argparse.Namespace) -> int:
     return 0
 
 
+async def _create_agent_key(args: argparse.Namespace) -> int:
+    try:
+        async with get_sessionmaker()() as session:
+            store = await tenancy_repository.get_active_store(session, store_id=args.store_id)
+            if store is None:
+                print("Not created: no active store with that id.")
+                return 1
+            scope = PublicStore(tenant_id=store.tenant_id, store_id=store.id)
+            _, key = await sync_service.create_key(session, scope, name=args.name, created_by=None)
+            await session.commit()
+    except AppError as exc:
+        print(f"Not created: {exc.title}. {exc.detail or ''}".strip())
+        return 1
+    finally:
+        await get_engine().dispose()
+
+    print("Put this key in the sync agent's config. It is not shown again.")
+    print(key)
+    return 0
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(prog="app.cli")
     commands = parser.add_subparsers(dest="command", required=True)
@@ -49,8 +74,15 @@ def main() -> int:
     create.add_argument("--store-name", help="Defaults to the business name")
     create.add_argument("--store-slug", help="Defaults to the business slug")
 
+    agent_key = commands.add_parser(
+        "create-agent-key", help="Create a key for a store's sync agent"
+    )
+    agent_key.add_argument("--store-id", required=True, type=UUID)
+    agent_key.add_argument("--name", required=True, help='What the key is for, e.g. "Shop PC"')
+
     args = parser.parse_args()
-    return asyncio.run(_create_tenant(args))
+    handler = _create_agent_key if args.command == "create-agent-key" else _create_tenant
+    return asyncio.run(handler(args))
 
 
 if __name__ == "__main__":

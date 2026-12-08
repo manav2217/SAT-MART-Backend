@@ -1,0 +1,30 @@
+{
+  "api_url": "https://YOUR-API-ADDRESS",
+  "api_key": "PASTE-THE-AGENT-KEY-ON-THE-SHOP-PC-ONLY",
+  "interval_minutes": 5,
+  "discontinue_missing": true,
+
+  "source": {
+    "type": "csv",
+    "path": "sample_items.csv"
+  },
+
+  "_odbc_example_source": {
+    "type": "odbc",
+    "connection_string": "DRIVER={ODBC Driver 17 for SQL Server};SERVER=localhost\\SQLEXPRESS;DATABASE=TurnoverDB;Trusted_Connection=yes;",
+    "query": "SELECT ItemCode AS code, ItemName AS name, Barcode AS barcode, GroupName AS [group], MRP AS mrp, SaleRate AS price, ClosingStock AS stock, GSTPer AS gst FROM ItemMaster"
+  },
+
+  "columns": {
+    "code": "Item Code",
+    "name": "Item Name",
+    "barcode": "Barcode",
+    "group": "Group",
+    "brand": "Brand",
+    "unit": "Pack",
+    "mrp": "MRP",
+    "price": "Sale Rate",
+    "stock": "Stock",
+    "gst": "GST %"
+  }
+}

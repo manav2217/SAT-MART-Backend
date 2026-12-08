@@ -1,5 +1,6 @@
 """Database engine, session dependency and the base class for models."""
 
+import enum
 from collections.abc import AsyncIterator
 from datetime import datetime
 from functools import lru_cache
@@ -40,6 +41,11 @@ class TimestampMixin:
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
     )
+
+
+def enum_values(enum_class: type[enum.Enum]) -> list[str]:
+    """For `Enum(..., values_callable=enum_values)`: store the values, not the member names."""
+    return [str(member.value) for member in enum_class]
 
 
 @lru_cache

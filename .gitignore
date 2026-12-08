@@ -11,3 +11,6 @@ __pycache__/
 .ruff_cache/
 
 .DS_Store
+
+# Images uploaded while developing
+.media/

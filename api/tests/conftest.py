@@ -10,6 +10,7 @@ Start the local database first: `docker compose up -d db` (from `backend/`).
 
 import asyncio
 import os
+import tempfile
 from collections.abc import AsyncIterator
 from pathlib import Path
 
@@ -19,6 +20,8 @@ TEST_DATABASE_URL = os.environ.get(
 # Settings are read at import time, so these must be set before the app is imported.
 os.environ["ENVIRONMENT"] = "test"
 os.environ["DATABASE_URL"] = TEST_DATABASE_URL
+os.environ["MEDIA_BACKEND"] = "local"
+os.environ["MEDIA_LOCAL_DIR"] = tempfile.mkdtemp(prefix="satmart-test-media-")
 
 import pytest
 from alembic import command
@@ -33,6 +36,7 @@ from app.core.db import SCHEMA, get_session
 from app.main import create_app
 from app.modules.identity.deps import get_token_verifier
 from app.modules.identity.tokens import InvalidTokenError, TokenClaims
+from app.modules.media.storage import StorageError, get_media_storage
 
 API_ROOT = Path(__file__).parent.parent
 
@@ -50,6 +54,22 @@ class FakeTokenVerifier:
         if token.startswith("bad"):
             raise InvalidTokenError("rejected by the fake verifier")
         return TokenClaims(subject=token, phone=None, email=self.emails.get(token))
+
+
+class FakeMediaStorage:
+    """Keeps uploads in memory. `fail = True` makes the image host unreachable."""
+
+    def __init__(self) -> None:
+        self.saved: dict[str, tuple[bytes, str]] = {}
+        self.fail = False
+
+    async def save(self, path: str, data: bytes, content_type: str) -> None:
+        if self.fail:
+            raise StorageError("down")
+        self.saved[path] = (data, content_type)
+
+    def public_url(self, path: str) -> str:
+        return f"https://img.test/{path}"
 
 
 def as_user(subject: str) -> dict[str, str]:
@@ -125,8 +145,13 @@ def verifier() -> FakeTokenVerifier:
 
 
 @pytest.fixture
+def media() -> FakeMediaStorage:
+    return FakeMediaStorage()
+
+
+@pytest.fixture
 async def api(
-    app: FastAPI, db_session: AsyncSession, verifier: FakeTokenVerifier
+    app: FastAPI, db_session: AsyncSession, verifier: FakeTokenVerifier, media: FakeMediaStorage
 ) -> AsyncIterator[AsyncClient]:
     """A client wired to the test database and the fake token verifier."""
 
@@ -136,5 +161,6 @@ async def api(
 
     app.dependency_overrides[get_session] = session_override
     app.dependency_overrides[get_token_verifier] = lambda: verifier
+    app.dependency_overrides[get_media_storage] = lambda: media
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as c:
         yield c

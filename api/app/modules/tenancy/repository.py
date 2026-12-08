@@ -37,6 +37,14 @@ async def get_active_membership(
     )
 
 
+async def get_active_store(session: AsyncSession, *, store_id: UUID) -> Store | None:
+    return await session.scalar(
+        select(Store)
+        .join(Tenant, Tenant.id == Store.tenant_id)
+        .where(Store.id == store_id, Store.is_active, Tenant.is_active)
+    )
+
+
 async def list_memberships_of_user(
     session: AsyncSession, *, user_id: UUID
 ) -> Sequence[Row[Membership, Store]]:

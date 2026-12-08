@@ -1,17 +1,12 @@
-import enum
 from uuid import UUID
 
 from sqlalchemy import Enum, ForeignKey, ForeignKeyConstraint, String, UniqueConstraint, true
 from sqlalchemy.orm import Mapped, mapped_column
 
-from app.core.db import Base, TimestampMixin
+from app.core.db import Base, TimestampMixin, enum_values
 from app.core.ids import uuid7
 from app.modules.identity.models import User
 from app.modules.tenancy.permissions import Role
-
-
-def _enum_values(enum_class: type[enum.Enum]) -> list[str]:
-    return [str(member.value) for member in enum_class]
 
 
 class Tenant(TimestampMixin, Base):
@@ -63,6 +58,6 @@ class Membership(TimestampMixin, Base):
             native_enum=False,
             length=20,
             create_constraint=True,
-            values_callable=_enum_values,
+            values_callable=enum_values,
         )
     )

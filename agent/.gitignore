@@ -1,0 +1,11 @@
+# The shop's own settings (holds the agent key and the database password)
+config.json
+
+# Output of a run: lists of the shop's real items
+fix_in_toc.csv
+preview.csv
+toc_items.csv
+logs/
+
+.venv/
+__pycache__/

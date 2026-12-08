@@ -11,12 +11,13 @@ Design: `../docs/13-target-architecture.md`. Plan: `../docs/14-phase-1-plan.md`.
 api/
   app/
     core/        settings, database, logging, request middleware
-    modules/     one folder per feature area: health, identity, tenancy
-    cli.py       operator commands (onboarding a tenant)
+    modules/     one folder per feature area: health, identity, tenancy,
+                 catalogue, media, sync
+    cli.py       operator commands (onboarding a tenant, creating an agent key)
     main.py      application entry point
   migrations/    Alembic migrations (the only way the schema changes)
   tests/
-agent/           sync agent for shop PCs (added in milestone 2)
+agent/           sync agent for shop PCs; see "Sync agent" below
 ```
 
 Inside a module: `router` (HTTP) → `service` (rules, transactions,
@@ -71,6 +72,64 @@ user id from there.
 uv run python -m app.cli create-tenant --name "SAT MART" --slug sat-mart --owner-subject <user-id>
 ```
 
+## What the API offers
+
+The full, always current list is at http://localhost:8000/docs.
+
+| Area | Paths | Who |
+|---|---|---|
+| Browse a shop | `GET /v1/stores/{store_id}/categories`, `/items`, `/items/{id}`, `/banners` | Anyone, no login |
+| Manage the catalogue | `/v1/admin/stores/{store_id}/categories`, `/items`, `/banners`, `/images` | Owner, manager, staff |
+| Sync history | `GET /v1/admin/stores/{store_id}/sync-runs` | Owner, manager, staff |
+| Agent keys | `/v1/admin/stores/{store_id}/agent-keys` | Owner |
+| Upload from billing software | `/v1/agent/…` | A sync agent, with its key |
+
+Conventions:
+
+- **Money** is whole paise (`price_paise: 2700` is ₹27.00). Stock and GST rate
+  are decimal strings.
+- **Lists of items** come in pages: pass the `next_cursor` of one response as
+  `cursor` in the next. `null` means the last page.
+- **Images** are uploaded first (`POST …/images`, the request body is the
+  file), then the `path` that comes back is saved on an item, category or
+  banner as `image_path`. Responses carry a ready-to-use `image_url`.
+- **Synced items:** name, barcode, brand, unit, price, MRP, stock and GST of
+  an item that came from the billing software cannot be changed here
+  (`409 item.managed_by_sync`). Description, photo, category, featured and
+  visibility can.
+- **Search** (`q`) matches part of a name or a whole barcode. It scans the
+  shop's items; a trigram index should be added before a shop has more than a
+  few tens of thousands of items.
+
+## Sync agent
+
+`agent/` runs on the shop's PC next to its billing software (Turnover Center).
+It reads items, cleans them, and uploads them through `/v1/agent/…`. It holds
+one secret: an agent key, which can only upload items for its own store.
+
+A sync run: start a run, send items in batches of 500, complete the run. The
+API then hides synced items the run did not send. Sending a batch twice is
+harmless, so the agent retries after network errors. A run that sends nothing
+hides nothing.
+
+Create the key (owners can also do this through the API):
+
+```bash
+uv run python -m app.cli create-agent-key --store-id <store-id> --name "Shop PC"
+```
+
+The key is shown once. On the shop PC, copy `agent/config.toc.example.json`
+to `agent/config.json` and fill in `api_url`, `api_key` and the SQL Server
+password; `config.json` is ignored by git. Then:
+
+| Task | Command (from `agent/`) |
+|---|---|
+| Check the address and the key | `python sync.py --check` |
+| See what would be uploaded | `python sync.py --dry-run` |
+| One sync | `python sync.py --once` |
+| Set up the 5-minute schedule (Windows) | `powershell -ExecutionPolicy Bypass -File windows\setup_sync.ps1` |
+| Tests | `python -m unittest discover -s tests` |
+
 ## How requests are authorised
 
 - **Who:** the API verifies the identity provider's access token on every
@@ -81,6 +140,10 @@ uv run python -m app.cli create-tenant --name "SAT MART" --slug sat-mart --owner
 - **What:** each role has a fixed set of permissions, defined in
   `app/modules/tenancy/permissions.py`. Endpoints declare the permission they
   need with `require(Permission.…)`.
+- **Sync agents** send an agent key instead of a login token. Only a hash of
+  the key is stored. The key decides the store; an agent never names one.
+- **Every query on shop data** takes a store scope (`StoreScope`) that only an
+  authorisation check can produce, and filters on its tenant and store.
 - **Errors** use one format (RFC 9457) with a stable `code` field; see
   `app/core/errors.py`.
 
@@ -100,9 +163,16 @@ running outside Docker, put them in `api/.env` (ignored by git).
 | `AUTH_JWT_SECRET` | one of these two | | For a provider that signs tokens with a shared secret instead. Store as a secret |
 | `AUTH_ISSUER` | recommended | | Expected token issuer. Supabase: `https://<project-ref>.supabase.co/auth/v1` |
 | `AUTH_AUDIENCE` | no | `authenticated` | Expected token audience |
+| `MEDIA_BACKEND` | in production | `local` | Where uploaded images go. `local`: a folder, served at `/media`, for development only and refused when `ENVIRONMENT=production`. `supabase`: a public Supabase Storage bucket |
+| `MEDIA_LOCAL_DIR` | no | `.media` | Folder for `local` |
+| `MEDIA_BUCKET` | no | `images` | Bucket for `supabase`. It must exist and be public |
+| `SUPABASE_URL` | for `supabase` | | `https://<project-ref>.supabase.co` |
+| `SUPABASE_SERVICE_KEY` | for `supabase` | | The project's secret key, used only to upload images. Store as a secret |
+| `MEDIA_PUBLIC_BASE_URL` | no | from the backend | Address that image paths are appended to, e.g. a CDN in front of the bucket |
 
 ## Hosting
 
 - API: Google Cloud Run (Mumbai), from the image built by `api/Dockerfile`.
 - Database: the existing Supabase PostgreSQL. All tables live in the `app`
   schema, which Supabase's own data API does not expose.
+- Images: a public Supabase Storage bucket.
