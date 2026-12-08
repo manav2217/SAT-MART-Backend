@@ -5,13 +5,14 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import APIRouter, FastAPI
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 
 from app.core.config import get_settings
 from app.core.db import get_engine
 from app.core.errors import register_error_handlers
 from app.core.logging import configure_logging
-from app.core.middleware import RequestContextMiddleware
+from app.core.middleware import REQUEST_ID_HEADER, RequestContextMiddleware
 from app.modules.addresses.router import router as addresses_router
 from app.modules.catalogue.router import router as catalogue_router
 from app.modules.diagnostics.router import router as diagnostics_router
@@ -41,6 +42,19 @@ def create_app() -> FastAPI:
 
     app = FastAPI(title="SAT MART API", version=settings.app_version, lifespan=lifespan)
     app.add_middleware(RequestContextMiddleware)
+    if settings.cors_origin_list:
+        # Added last so it wraps everything: error replies carry the headers too.
+        # Logins travel in the Authorization header, never in cookies, so
+        # credentials stay off.
+        request_id_header = REQUEST_ID_HEADER.decode("latin-1")
+        app.add_middleware(
+            CORSMiddleware,
+            allow_origins=settings.cors_origin_list,
+            allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE"],
+            allow_headers=["Authorization", "Content-Type", "Idempotency-Key", request_id_header],
+            expose_headers=[request_id_header],
+            max_age=600,
+        )
     register_error_handlers(app)
     app.include_router(health_router)
 

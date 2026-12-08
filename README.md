@@ -331,6 +331,7 @@ running outside Docker, put them in `api/.env` (ignored by git).
 | `RAZORPAY_WEBHOOK_SECRET` | for online payments | | Signs Razorpay's webhook calls. Without it the webhook refuses everything. Store as a secret |
 | `FCM_SERVICE_ACCOUNT` | for push notifications | | The Firebase service account's JSON, as text. Without it nothing is pushed; the dashboard's notification list still works. Store as a secret |
 | `DASHBOARD_URL` | no | | Opened when a staff member clicks a browser notification |
+| `CORS_ORIGINS` | for the web dashboard | | Addresses of the web pages that may call the API from a browser, comma-separated, e.g. `https://dashboard.example.in`. Exact addresses only; `*` is refused. Phone apps do not need it |
 | `TASKS_TOKEN` | in production | | Lets the scheduler call `/internal/tasks/…`. Without it those endpoints answer 404. Store as a secret |
 
 ## Hosting

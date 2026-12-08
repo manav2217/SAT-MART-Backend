@@ -50,8 +50,30 @@ class Settings(BaseSettings):
     # Opened when a staff member clicks a web notification.
     dashboard_url: str | None = None
 
+    # Web pages on these addresses may call the API from a browser, e.g.
+    # "https://dashboard.example.in,https://staging.example.in". Phone apps do
+    # not need this. Unset: only pages served from the API's own address.
+    cors_origins: str = ""
+
     # Lets a scheduler call /internal/tasks/... . Unset: those endpoints do not exist.
     tasks_token: SecretStr | None = None
+
+    @property
+    def cors_origin_list(self) -> list[str]:
+        return [
+            origin.strip().rstrip("/") for origin in self.cors_origins.split(",") if origin.strip()
+        ]
+
+    @model_validator(mode="after")
+    def _cors_origins_are_exact_addresses(self) -> Self:
+        # "*" would let any website call the API with a signed-in person's token
+        # if it ever got hold of one; naming the sites costs nothing.
+        for origin in self.cors_origin_list:
+            if "*" in origin or not origin.startswith(("https://", "http://")):
+                raise ValueError(
+                    f"CORS_ORIGINS: {origin!r} must be a full address such as https://example.in."
+                )
+        return self
 
     @model_validator(mode="after")
     def _production_needs_a_real_image_host(self) -> Self:
