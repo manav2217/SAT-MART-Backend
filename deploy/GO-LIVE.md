@@ -61,7 +61,7 @@ Follow [README](README.md) steps 1 to 7, in one terminal session:
 
 ## 5. The web dashboard
 
-See the [web README](https://github.com/manav2217/SAT-MART-WebApp#deploying):
+See the [web README](https://github.com/manav2217/SAT-MART-WebApp#deploy):
 
 - [ ] In `web`: `npm install --save-dev --save-exact wrangler@4`, committed.
 - [ ] `scripts/deploy.sh preview`, then `scripts/deploy.sh` from a clean,
@@ -102,7 +102,7 @@ See the [web README](https://github.com/manav2217/SAT-MART-WebApp#deploying):
 
 ## 8. The customer app
 
-See the [mobile README](https://github.com/manav2217/SAT-MART-Mobile-App#release-builds):
+See the [mobile README](https://github.com/manav2217/SAT-MART-Mobile-App#release):
 
 - [ ] `config/env.json` with the production API address, store id, Supabase
       URL and publishable key.

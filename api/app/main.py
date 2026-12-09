@@ -9,6 +9,7 @@ from fastapi import APIRouter, FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 
+from app.api_docs import DESCRIPTION
 from app.core.config import Settings, get_settings
 from app.core.db import get_engine
 from app.core.db_roles import refuse_powerful_login
@@ -56,6 +57,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     public_docs = settings.environment != "production"
     app = FastAPI(
         title="SAT MART API",
+        description=DESCRIPTION,
         version=settings.app_version,
         lifespan=lifespan,
         docs_url="/docs" if public_docs else None,
