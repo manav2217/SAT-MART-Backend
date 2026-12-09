@@ -464,8 +464,8 @@ async def test_money_taken_twice_for_one_order_is_flagged_for_refund(
 async def test_a_second_payment_record_paid_for_a_paid_order_is_flagged_for_refund(
     api: AsyncClient, db_session: AsyncSession, razorpay: FakeRazorpay
 ) -> None:
-    """Two provider orders for one order (one closed earlier, say by the old
-    system) both paid: the order stays as it is and staff are told."""
+    """Two provider orders for one order (an earlier one marked failed) both
+    paid: the order stays as it is and staff are told."""
     checkout = await Checkout.make(api, db_session)
     first_attempt = await opened(api, checkout.id)
     await db_session.execute(update(Payment).values(status=PaymentRecordStatus.FAILED))

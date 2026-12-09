@@ -68,7 +68,7 @@ jobs:
           gcloud run deploy satmart-api --image "$IMAGE" --region "$REGION" \
             --update-env-vars "APP_VERSION=${COMMIT:0:12}" --quiet
 
-      # The operator commands (import-legacy, create-tenant) use the same image.
+      # The operator commands (create-tenant, expire-orders) use the same image.
       - name: Update the operator job
         run: gcloud run jobs update satmart-cli --image "$IMAGE" --region "$REGION" --quiet
 

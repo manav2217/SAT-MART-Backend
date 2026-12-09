@@ -453,9 +453,7 @@ def api_items(rows: list[dict]) -> list[dict]:
 
 def api_from_config(cfg: dict) -> Api:
     if not cfg.get("api_url") or not cfg.get("api_key"):
-        hint = (" This agent no longer talks to Supabase: remove supabase_url and service_role_key."
-                if "service_role_key" in cfg or "supabase_url" in cfg else "")
-        raise SystemExit('config.json needs "api_url" and "api_key".' + hint)
+        raise SystemExit('config.json needs "api_url" and "api_key".')
     return Api(cfg["api_url"], cfg["api_key"])
 
 

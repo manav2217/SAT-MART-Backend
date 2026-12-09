@@ -661,11 +661,6 @@ class ApiItems(unittest.TestCase):
 
 
 class ApiConfig(unittest.TestCase):
-    def test_old_supabase_config_is_explained(self):
-        with self.assertRaises(SystemExit) as e:
-            sync.api_from_config({"supabase_url": "u", "service_role_key": "k"})
-        self.assertIn("no longer talks to Supabase", str(e.exception))
-
     def test_missing_key(self):
         with self.assertRaises(SystemExit):
             sync.api_from_config({"api_url": "u"})

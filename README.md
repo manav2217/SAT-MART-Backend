@@ -339,14 +339,8 @@ running outside Docker, put them in `api/.env` (ignored by git).
 ## Hosting
 
 - API: Google Cloud Run (Mumbai), from the image built by `api/Dockerfile`.
-- Database: the existing Supabase PostgreSQL. All tables live in the `app`
-  schema, which Supabase's own data API does not expose.
+- Database: Supabase PostgreSQL. All tables live in the `app` schema, which
+  Supabase's own data API does not expose; the API connects as `satmart_api`.
 - Images: a public Supabase Storage bucket.
 
 Setup and how deploys work: [deploy/README.md](deploy/README.md).
-
-**Moving SAT MART off the old system.** `python -m app.cli import-legacy
---store-id STORE_ID` copies the old Supabase tables (`public.*`, `auth.users`)
-into an empty store in one transaction and checks counts and money totals
-before committing. Run it with `--dry-run` first. The importer
-(`app/modules/legacy_import`) is deleted once the cut-over is done.

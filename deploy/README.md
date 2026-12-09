@@ -102,7 +102,7 @@ openssl rand -base64 32 | tr -d '\n' | gcloud secrets versions add satmart-tasks
 
 | Secret | Login | Used by | Can |
 |--------|-------|---------|-----|
-| `satmart-database-url` | `postgres` (owns the `app` schema) | `satmart-migrate`, `satmart-cli` | change the schema, read the old system's tables |
+| `satmart-database-url` | `postgres` (owns the `app` schema) | `satmart-migrate`, `satmart-cli` | change the schema |
 | `satmart-database-url-api` | `satmart_api` | the `satmart-api` service | read and write rows in `app`, nothing else |
 
 For the owner login: in Supabase, open Connect, choose the **Session pooler**
@@ -205,8 +205,6 @@ database secrets. For full separation, give the jobs their own service account
 with access to `satmart-database-url`, and the API's account access to
 `satmart-database-url-api` only.
 
-Leave the old system running. Nothing in it changes until the cut-over.
-
 ### 6. Scheduled jobs
 
 ```bash
@@ -270,9 +268,9 @@ check that it finishes green.
 
 Razorpay > Webhooks: add `$API_URL/v1/webhooks/razorpay` with the events
 `payment.captured`, `payment.failed` and `order.paid`, and the same secret as
-`satmart-razorpay-webhook-secret`. Keep the old webhook until the cut-over.
+`satmart-razorpay-webhook-secret`.
 
-### 9. Supabase sign-in, before anyone uses the new system
+### 9. Supabase sign-in, before anyone uses the system
 
 Supabase is now only the sign-in provider. In its dashboard:
 
@@ -281,41 +279,18 @@ Supabase is now only the sign-in provider. In its dashboard:
   unconfirmed address should never be able to sign in at all.
 - **Authentication > URL Configuration:** set the Site URL to the dashboard
   address and list only the dashboard (and the app's deep link) as redirect URLs.
-- **Project Settings > API Keys:** once the old system is switched off, create
-  a new secret key and delete the legacy `service_role` key. The old dashboard
-  and functions used it, so it has been in more places than it should be. The
-  API never uses it, so nothing here changes.
-
-### 10. Retire the old system's tables, after the cut-over
-
-The old tables are in the `public` schema of this same database, with
-customers' names, phones, addresses and orders. The old apps read them with
-the public anon key, which is inside every old app build, so they must be
-closed, not just left unused. In Supabase > SQL Editor:
-
-1. **Freeze, at the cut-over** (after the last `import-legacy`). The old apps
-   stop working; nothing is deleted.
-
-   ```sql
-   REVOKE ALL ON ALL TABLES IN SCHEMA public FROM anon, authenticated;
-   REVOKE ALL ON ALL SEQUENCES IN SCHEMA public FROM anon, authenticated;
-   REVOKE EXECUTE ON ALL FUNCTIONS IN SCHEMA public FROM anon, authenticated;
-   ```
-
-   Also delete the old edge functions, and the old Razorpay webhook.
-2. **Keep a copy.** Download a backup (Database > Backups), or `pg_dump
-   --schema=public` to an encrypted file, kept outside the laptop.
-3. **Drop, about 30 days later** if nothing was missed: `DROP` each old table
-   (list them with `\dt public.*` first), and empty and delete the old
-   `product-images` bucket.
-4. **Keys:** delete the legacy `service_role` key (step 9). Old shop-PC sync
-   configs held it.
+- **Project Settings > API Keys:** the API uses the secret key
+  (`SUPABASE_SERVICE_KEY`, for image uploads). Keep it in Secret Manager only:
+  never in an app, the web build or the shop PC.
+- **Database:** use a project with nothing else in it. All of SAT MART's data
+  is in the `app` schema; a table someone adds to `public` could be read with
+  the anon key built into the apps, depending on its row-level security.
 
 ## Running an operator command
 
 ```bash
 gcloud run jobs execute satmart-cli --region="$REGION" --wait \
-  --args=import-legacy,--store-id,STORE_ID,--dry-run
+  --args=create-tenant,--name,"SAT MART",--slug,sat-mart,--owner-subject,OWNER_SUPABASE_USER_ID
 gcloud logging read 'resource.type="cloud_run_job" AND resource.labels.job_name="satmart-cli"' \
   --freshness=15m --order=asc --format='value(textPayload)'
 ```
@@ -332,5 +307,4 @@ gcloud run services update satmart-api --region="$REGION" --update-secrets=RAZOR
 ```
 
 Update the two jobs the same way (`gcloud run jobs update ...`) when the
-setting matters to them (the database address, or the image settings for
-`import-legacy`).
+setting matters to them (the database address, for example).
