@@ -20,6 +20,10 @@ deploy, drop the old one later.
 
 ## One-time setup
 
+The whole launch, including the steps outside Google Cloud (Supabase,
+Razorpay, the dashboard, the apps, the shop), is listed in order in
+[GO-LIVE.md](GO-LIVE.md).
+
 You need the Google Cloud CLI signed in as a project owner (`gcloud auth login`),
 the GitHub CLI (`gh auth login`), and a project with billing. Run the blocks in
 order, in one terminal, from the `backend` folder.
@@ -318,6 +322,53 @@ app is announced widely, put one in front:
 
 Either way, point the apps' `API_URL` at the new address and add it to
 `TASKS_AUDIENCE` only if the scheduler is moved to it too.
+
+### 11. Backups
+
+Everything the system knows is in the Supabase database (the `app` schema)
+and the image bucket. The API, its jobs and the apps can all be rebuilt from git.
+
+- **Daily backups:** Supabase > Database > Backups. Paid plans keep daily
+  backups for a number of days that depends on the plan; the free plan does
+  not, so do not go live on it. Check what this project's page shows.
+- **Point-in-time recovery** (a Supabase add-on) restores to any minute, not
+  only to last night. Worth it once real orders and payments flow.
+- **A copy outside Supabase,** monthly and before risky changes. With the
+  owner's session pooler address (from `satmart-database-url`):
+
+  ```bash
+  pg_dump "postgresql://OWNER_USER:PASSWORD@POOLER_HOST:5432/postgres" \
+    --schema=app --format=custom --file="satmart-$(date +%F).dump"
+  ```
+
+  Keep the file somewhere private (it holds customers' phone numbers and
+  addresses), and type the password at the prompt rather than in the command
+  if your shell keeps history.
+- **Images:** Supabase Storage is not in the database backups. Item photos can
+  be uploaded again, so this is usually acceptable; otherwise copy the bucket
+  now and then.
+
+**Try a restore once** before launch, into a new, empty Supabase project:
+
+```bash
+pg_restore --no-owner --dbname="postgresql://…new project…/postgres" satmart-YYYY-MM-DD.dump
+```
+
+then run the migrations there (`DATABASE_URL=… uv run alembic upgrade head`),
+which also recreates the `satmart_api` role's grants. A backup nobody has
+restored is a guess.
+
+### 12. Knowing when something breaks
+
+| What | Where you find out | Set up |
+|---|---|---|
+| The API is down, or cannot reach the database | Cloud Monitoring uptime check on `$API_URL/readyz` | Monitoring > Uptime checks > Create: HTTPS, path `/readyz`, every 5 minutes; alert to your email or phone |
+| Errors inside the API | Logs carry a `severity` field, so Cloud Logging sorts them | Logging > Log-based alerts: `resource.type="cloud_run_revision" AND severity>=ERROR`, at most one alert per hour |
+| A deploy failed | GitHub emails the person who pushed | GitHub > Settings > Notifications: keep "Actions" on |
+| A scheduled job failed (unpaid orders not expiring, pushes not sent) | Cloud Scheduler shows the last result per job | Look weekly; a log-based alert on `resource.type="cloud_scheduler_job" AND severity>=ERROR` sends it to you |
+| The shop PC stopped syncing | The dashboard's Sync screen lists every run | Look daily: the last run should be minutes old |
+| The apps hit errors | `GET /v1/admin/stores/{store_id}/app-errors` (owners; the dashboard has no screen for it yet) | Look weekly |
+| A customer paid twice, or paid for a cancelled order | A notice in the dashboard's notifications | Refund it in Razorpay, then press "Refund made" on the order |
 
 ## Running an operator command
 

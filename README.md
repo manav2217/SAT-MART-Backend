@@ -115,9 +115,14 @@ Conventions:
   an item that came from the billing software cannot be changed here
   (`409 item.managed_by_sync`). Description, photo, category, featured and
   visibility can.
-- **Search** (`q`) matches part of a name or a whole barcode. It scans the
-  shop's items; a trigram index should be added before a shop has more than a
-  few tens of thousands of items.
+- **Search** (`q`) matches part of a name or a whole barcode. Part-of-name
+  search uses a trigram index (`pg_trgm`, in the `extensions` schema).
+- **Caching:** what shoppers browse (the "Anyone, no login" rows above) is sent
+  with `Cache-Control: public, max-age=30`, so a CDN or browser may show stock
+  and prices up to 30 seconds late. Placing an order always checks them afresh.
+- **Request size:** a body over 1 MB is refused with `413 request.too_large`
+  before it is read. Image uploads may be 5 MB, sync batches 4 MB.
+- **Errors** all have the same shape (see "Error codes" below).
 
 ## Orders and payments
 
@@ -127,6 +132,19 @@ and refuses with a `code` the app can show (`order.out_of_stock`,
 `order.below_minimum`, `store.closed`, …). `expected_total_paise` is optional:
 send the total the customer saw, and the order is refused if it no longer
 matches.
+
+**Limits against abuse.** Per customer and per store:
+
+| Limit | Refused with |
+|---|---|
+| 5 orders in 10 minutes | `429 order.too_many` |
+| 3 cash orders open at once (not yet completed or cancelled). Cash orders hold stock with no time limit, so this stops a few accounts from making the shop "out of stock" | `409 order.too_many_open` |
+| 50 of one item per order (pieces, kg or litres; two cart lines of the same item count together) | `409 order.qty_limit` |
+| 100 lines per cart | `422 request.invalid` |
+
+A customer's orders at one store are placed one after the other (a database
+lock), so parallel requests cannot slip past these limits. The numbers are
+constants at the top of `app/modules/orders/service.py`.
 
 **Retries.** `POST …/orders` needs an `Idempotency-Key` header: a new random
 value per order. Sending the same request again with the same key returns the
@@ -269,6 +287,24 @@ API then hides synced items the run did not send. Sending a batch twice is
 harmless, so the agent retries after network errors. A run that sends nothing
 hides nothing.
 
+Safeguards against a bad read or a stolen key:
+
+- **Half the catalogue missing:** if a run misses more than half of the synced
+  items on sale (and more than 25 of them), nothing is hidden and the run's
+  message says why.
+- **Mass repricing:** a batch that would change the price of more than half of
+  its known items (and more than 25 of them) by more than 50%, up or down, is
+  refused (`409 sync.mass_repricing`). The run shows as failed on the Sync
+  screen with the counts. Usually the price column is mapped wrongly in
+  `config.json`. If the new prices really are right, change them in the
+  dashboard first; the next sync then goes through. Ordinary changes (all
+  prices up 18% for GST, a few items halved) are not affected.
+- **Plain http:** the agent refuses an `api_url` that is not `https://`,
+  except `http://localhost` for trying it against a local API.
+- **The config file:** `windows\setup_sync.ps1` lets only the Windows user it
+  runs as (plus SYSTEM and administrators) read `config.json`, which holds the
+  agent key and the SQL Server password.
+
 Create the key (owners can also do this through the API):
 
 ```bash
@@ -304,7 +340,69 @@ password; `config.json` is ignored by git. Then:
 - **Every query on shop data** takes a store scope (`StoreScope`) that only an
   authorisation check can produce, and filters on its tenant and store.
 - **Errors** use one format (RFC 9457) with a stable `code` field; see
-  `app/core/errors.py`.
+  `app/core/errors.py` and "Error codes" below.
+
+## Error codes
+
+Every error answers `application/problem+json`:
+
+```json
+{"type": "about:blank", "status": 409, "code": "order.out_of_stock",
+ "title": "Tata Salt is out of stock", "item_id": "…", "request_id": "…"}
+```
+
+`title` is written to be shown to the person as it is. `code` is stable: apps
+decide what to do by it, never by the title. Some codes carry extra fields
+(listed below). `request_id` matches the API's log line for the request.
+
+| Code | Status | When | Extra fields |
+|---|---|---|---|
+| `auth.invalid_token` | 401 | Missing, expired or wrong login token | |
+| `auth.forbidden` | 403 | The role does not allow this | |
+| `<thing>.not_found` | 404 | No such store, item, order, … (also for one the caller may not see) | |
+| `request.invalid` | 422 | A field is missing or wrong | `errors: [{field, message}]` |
+| `request.too_large` | 413 | Body over the size limit | |
+| `request.invalid_cursor` | 422 | A page cursor that was not given by the API | |
+| `server.error` | 500 | A bug or an outage; details only in the logs | |
+| **Placing an order** | | | |
+| `store.closed` | 409 | The store is not taking orders | |
+| `order.delivery_unavailable`, `order.pickup_unavailable` | 409 | That way of getting the order is off | |
+| `order.cod_unavailable`, `order.online_unavailable` | 409 | That way of paying is off | |
+| `order.address_required` | 422 | Delivery without an address | |
+| `order.pincode_not_served` | 409 | The store does not deliver there | `pincode` |
+| `order.item_unavailable` | 409 | Item hidden, discontinued or without a price | `item_id` |
+| `order.out_of_stock` | 409 | None left | `item_id` |
+| `order.insufficient_stock` | 409 | Fewer left than asked for | `item_id`, `available` |
+| `order.qty_limit` | 409 | More than 50 of one item | `item_id`, `max_qty` |
+| `order.below_minimum` | 409 | Below the store's minimum order | `min_order_paise` |
+| `order.price_changed` | 409 | Total differs from `expected_total_paise`: refresh the cart | `total_paise` |
+| `order.too_many` | 429 | More than 5 orders in 10 minutes | |
+| `order.too_many_open` | 409 | Already 3 open cash orders | `max_open` |
+| `order.idempotency_key_reused` | 409 | Same `Idempotency-Key`, different order | |
+| `request.invalid_idempotency_key` | 422 | Missing or malformed `Idempotency-Key` | |
+| **After the order** | | | |
+| `order.already_in_progress` | 409 | Customer cancelling after the store started | |
+| `order.invalid_transition` | 409 | Staff moving an order to a status it cannot reach | |
+| `order.awaiting_payment`, `order.already_paid`, `order.not_cash`, `order.not_out_yet`, `order.no_payment_due`, `order.no_refund_due` | 409 | Staff actions that do not fit the order's state | |
+| **Paying online** | | | |
+| `payment.not_configured` | 503 | Razorpay is not set up | |
+| `payment.provider_unavailable` | 502 | Razorpay could not be reached: try again | |
+| `payment.not_online`, `payment.already_paid`, `payment.order_closed`, `payment.window_closed` | 409 | The order cannot be paid now | |
+| `payment.verification_failed`, `payment.mismatch` | 422 | The checkout result is not genuine or not for this order | |
+| **Staff and stores** | | | |
+| `invitation.wrong_code` | 422 | Accepting with the wrong code | |
+| `invitation.too_many`, `address.too_many`, `agent_key.too_many` | 409 | Too many waiting invitations, saved addresses or agent keys | |
+| `member.exists`, `member.last_owner`, `member.cannot_change_self` | 409 | Staff changes that are not allowed | |
+| `tenant.invalid_slug`, `tenant.slug_taken` | 422, 409 | Creating a business (operator command) | |
+| **Catalogue and images** | | | |
+| `item.managed_by_sync` | 409 | Changing a field the billing software owns | |
+| `category.unknown` | 422 | A category of another store, or none | |
+| `image.too_large`, `image.unsupported_type`, `image.invalid_path` | 413, 415, 422 | Bad upload or image path | |
+| `image.storage_unavailable` | 502 | Storage could not be reached: try again | |
+| **Sync agent** | | | |
+| `auth.invalid_agent_key` | 401 | Wrong or revoked key, or the store is closed | |
+| `sync_run.not_running` | 409 | Sending to a run that has ended | |
+| `sync.mass_repricing` | 409 | See "Sync agent" | `repriced`, `known` |
 
 ## Configuration
 
@@ -349,3 +447,5 @@ running outside Docker, put them in `api/.env` (ignored by git).
 - Images: a public Supabase Storage bucket.
 
 Setup and how deploys work: [deploy/README.md](deploy/README.md).
+Everything to do by hand before launch, in order: [deploy/GO-LIVE.md](deploy/GO-LIVE.md).
+Backups and alerts: [deploy/README.md, steps 11 and 12](deploy/README.md#11-backups).
