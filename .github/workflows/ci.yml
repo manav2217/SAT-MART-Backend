@@ -1,5 +1,5 @@
-# Checks every pull request and every push to main. Deploying is a separate
-# workflow, added once the Google Cloud project is set up.
+# Checks every pull request and every push to main. A green run on main
+# starts the Deploy workflow (deploy.yml).
 name: CI
 
 on:

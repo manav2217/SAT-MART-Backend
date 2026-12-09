@@ -4,8 +4,12 @@ import argparse
 import asyncio
 from uuid import UUID
 
+import httpx
+
 from app.core.db import get_engine, get_sessionmaker
 from app.core.errors import AppError
+from app.modules.legacy_import import importer as legacy_import
+from app.modules.media.storage import get_media_storage
 from app.modules.orders import service as order_service
 from app.modules.sync import service as sync_service
 from app.modules.tenancy import repository as tenancy_repository
@@ -69,6 +73,45 @@ async def _expire_orders(_: argparse.Namespace) -> int:
     return 0
 
 
+async def _import_legacy(args: argparse.Namespace) -> int:
+    storage = None if args.dry_run or args.skip_images else get_media_storage()
+    try:
+        async with (
+            httpx.AsyncClient(timeout=30, follow_redirects=True) as client,
+            get_sessionmaker()() as session,
+        ):
+
+            async def fetch(url: str) -> bytes:
+                return await legacy_import.http_fetch(client, url)
+
+            try:
+                report = await legacy_import.import_legacy(
+                    session,
+                    store_id=args.store_id,
+                    source_schema=args.source_schema,
+                    auth_schema=args.auth_schema,
+                    fetch=None if args.skip_images else fetch,
+                    storage=storage,
+                )
+            except legacy_import.ImportRefused as exc:
+                await session.rollback()
+                print("Nothing was imported:")
+                for problem in exc.problems:
+                    print(f"  - {problem}")
+                return 1
+            if args.dry_run:
+                await session.rollback()
+            else:
+                await session.commit()
+    finally:
+        await get_engine().dispose()
+
+    print("Dry run: nothing was saved." if args.dry_run else "Imported and committed.")
+    for line in report.lines():
+        print(f"  {line}")
+    return 0
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(prog="app.cli")
     commands = parser.add_subparsers(dest="command", required=True)
@@ -94,11 +137,25 @@ def main() -> int:
 
     commands.add_parser("expire-orders", help="Cancel online orders that were not paid in time")
 
+    legacy = commands.add_parser(
+        "import-legacy", help="Copy SAT MART's data from the old Supabase tables into a store"
+    )
+    legacy.add_argument("--store-id", required=True, type=UUID, help="An empty store to fill")
+    legacy.add_argument("--source-schema", default="public", help="Where the old tables are")
+    legacy.add_argument("--auth-schema", default="auth", help="Where Supabase keeps its users")
+    legacy.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Do everything, check it, then roll back. Images are downloaded but not saved.",
+    )
+    legacy.add_argument("--skip-images", action="store_true", help="Do not copy images")
+
     args = parser.parse_args()
     handlers = {
         "create-tenant": _create_tenant,
         "create-agent-key": _create_agent_key,
         "expire-orders": _expire_orders,
+        "import-legacy": _import_legacy,
     }
     return asyncio.run(handlers[args.command](args))
 

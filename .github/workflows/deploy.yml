@@ -1,0 +1,67 @@
+# Deploys the API to Cloud Run once CI has passed on main, or when started by hand.
+# One-time Google Cloud setup, and the repository variables used here: deploy/README.md.
+name: Deploy
+
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+
+# One deploy at a time, and never cancel one half way through a migration.
+concurrency:
+  group: deploy-production
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  id-token: write # signs in to Google Cloud with a short-lived token; no stored key
+
+jobs:
+  deploy:
+    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-latest
+    environment: production
+    env:
+      REGION: ${{ vars.GCP_REGION }}
+      COMMIT: ${{ github.event.workflow_run.head_sha || github.sha }}
+      IMAGE: ${{ vars.GCP_REGION }}-docker.pkg.dev/${{ vars.GCP_PROJECT_ID }}/satmart/api:${{ github.event.workflow_run.head_sha || github.sha }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ env.COMMIT }}
+
+      - uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ vars.GCP_DEPLOY_SERVICE_ACCOUNT }}
+
+      - uses: google-github-actions/setup-gcloud@v2
+
+      - name: Build and push the image
+        run: |
+          gcloud auth configure-docker "$REGION-docker.pkg.dev" --quiet
+          docker build -t "$IMAGE" api
+          docker push "$IMAGE"
+
+      # Migrations run before the new code goes live, so every migration must
+      # also work with the code that is still running (add first, remove later).
+      - name: Migrate the database
+        run: |
+          gcloud run jobs update satmart-migrate --image "$IMAGE" --region "$REGION" --quiet
+          gcloud run jobs execute satmart-migrate --region "$REGION" --wait
+
+      - name: Deploy the API
+        run: |
+          gcloud run deploy satmart-api --image "$IMAGE" --region "$REGION" \
+            --update-env-vars "APP_VERSION=${COMMIT:0:12}" --quiet
+
+      # The operator commands (import-legacy, create-tenant) use the same image.
+      - name: Update the operator job
+        run: gcloud run jobs update satmart-cli --image "$IMAGE" --region "$REGION" --quiet
+
+      - name: Check the API is up and reaches the database
+        run: |
+          url=$(gcloud run services describe satmart-api --region "$REGION" --format 'value(status.url)')
+          curl --fail --silent --show-error --retry 5 --retry-delay 3 --retry-all-errors "$url/readyz"

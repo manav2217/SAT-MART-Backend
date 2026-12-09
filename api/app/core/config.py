@@ -17,6 +17,9 @@ class Settings(BaseSettings):
     # SQLAlchemy URL, e.g. postgresql+asyncpg://user:password@host:5432/dbname
     database_url: str
     db_pool_size: int = 5
+    # Extra connections opened under load, closed again when idle. Keep
+    # instances x (pool + overflow) below what the database's pooler allows.
+    db_max_overflow: int = 10
 
     # Login tokens are issued by the identity provider (Supabase Auth) and
     # verified here. Set AUTH_JWKS_URL for projects that sign with a key pair,
