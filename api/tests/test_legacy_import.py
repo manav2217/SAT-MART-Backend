@@ -201,6 +201,13 @@ INSERT INTO legacy.device_tokens (token, user_id, app, platform) VALUES
 """  # noqa: S608 - fixed test data
 
 
+@pytest.fixture
+def db_session(owner_session: AsyncSession) -> AsyncSession:
+    """The import is an operator command: it runs as the schema's owner and
+    reads the old system's schemas, which the API's role cannot."""
+    return owner_session
+
+
 async def build_old_system(session: AsyncSession, data: str = OLD_DATA) -> None:
     for script in (OLD_SCHEMA, data):
         for statement in script.split(";\n"):

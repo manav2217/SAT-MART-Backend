@@ -1,5 +1,6 @@
 """Application entry point: `uvicorn app.main:app`."""
 
+import os
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -10,6 +11,7 @@ from fastapi.staticfiles import StaticFiles
 
 from app.core.config import Settings, get_settings
 from app.core.db import get_engine
+from app.core.db_roles import refuse_powerful_login
 from app.core.errors import register_error_handlers
 from app.core.logging import configure_logging
 from app.core.middleware import REQUEST_ID_HEADER, RequestContextMiddleware
@@ -32,6 +34,10 @@ from app.modules.tenancy.router import router as tenancy_router
 
 @asynccontextmanager
 async def lifespan(_: FastAPI) -> AsyncGenerator[None]:
+    # The API on Cloud Run (K_SERVICE; the jobs set CLOUD_RUN_JOB instead) must
+    # not run as the schema's owner. Migrations and operator commands do.
+    if get_settings().environment == "production" and os.environ.get("K_SERVICE"):
+        await refuse_powerful_login(get_engine())
     yield
     await get_engine().dispose()
 

@@ -37,6 +37,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 from sqlalchemy.pool import NullPool
 
 from app.core.db import SCHEMA, get_session
+from app.core.db_roles import API_ROLE
 from app.main import create_app
 from app.modules.identity.deps import get_token_verifier
 from app.modules.identity.tokens import InvalidTokenError, TokenClaims
@@ -159,12 +160,14 @@ def migrated_database() -> None:
     command.upgrade(config, "head")
 
 
-@pytest.fixture
-async def db_session(migrated_database: None) -> AsyncIterator[AsyncSession]:
-    """A session whose work is rolled back when the test ends."""
+async def _rolled_back_session(*, as_api: bool) -> AsyncIterator[AsyncSession]:
     engine = create_async_engine(TEST_DATABASE_URL, poolclass=NullPool)
     async with engine.connect() as connection:
         transaction = await connection.begin()
+        if as_api:
+            # The API's own role, as in production: every test then proves the
+            # role's grants and row-level security policies are enough.
+            await connection.execute(text(f'SET LOCAL ROLE "{API_ROLE}"'))
         session = AsyncSession(
             bind=connection, expire_on_commit=False, join_transaction_mode="create_savepoint"
         )
@@ -174,6 +177,20 @@ async def db_session(migrated_database: None) -> AsyncIterator[AsyncSession]:
             await session.close()
             await transaction.rollback()
     await engine.dispose()
+
+
+@pytest.fixture
+async def db_session(migrated_database: None) -> AsyncIterator[AsyncSession]:
+    """A session, as the API's database role, whose work is rolled back when the test ends."""
+    async for session in _rolled_back_session(as_api=True):
+        yield session
+
+
+@pytest.fixture
+async def owner_session(migrated_database: None) -> AsyncIterator[AsyncSession]:
+    """Like db_session, but as the schema's owner (migrations, operator commands)."""
+    async for session in _rolled_back_session(as_api=False):
+        yield session
 
 
 @pytest.fixture

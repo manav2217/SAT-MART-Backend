@@ -77,7 +77,7 @@ add_secret() {
   unset value
 }
 
-add_secret satmart-database-url             # see "Database" below
+add_secret satmart-database-url             # the owner login; see "Database logins" below
 add_secret satmart-supabase-service-key     # Supabase > Project Settings > API keys > secret key
 add_secret satmart-razorpay-key-secret      # Razorpay > Account & Settings > API keys
 add_secret satmart-razorpay-webhook-secret  # a long random string; also typed into Razorpay
@@ -98,11 +98,23 @@ gcloud secrets add-iam-policy-binding satmart-tasks-token \
 openssl rand -base64 32 | tr -d '\n' | gcloud secrets versions add satmart-tasks-token --data-file=-
 ```
 
-**Database.** In Supabase, open Connect, choose the **Session pooler**
+**Database logins.** There are two, and the API never gets the powerful one:
+
+| Secret | Login | Used by | Can |
+|--------|-------|---------|-----|
+| `satmart-database-url` | `postgres` (owns the `app` schema) | `satmart-migrate`, `satmart-cli` | change the schema, read the old system's tables |
+| `satmart-database-url-api` | `satmart_api` | the `satmart-api` service | read and write rows in `app`, nothing else |
+
+For the owner login: in Supabase, open Connect, choose the **Session pooler**
 connection string, put the database password in it, and change
 `postgresql://` to `postgresql+asyncpg://`. Use the session pooler, not the
 transaction pooler (port 6543), which breaks the prepared statements the API
 uses, and not the direct address, which Cloud Run cannot reach (IPv6 only).
+
+The `satmart_api` role is created by the first migration run, without a
+password; step 5 gives it one and stores its address. In production the API
+refuses to start if its login owns the schema, is a superuser or bypasses
+row-level security.
 
 **Login tokens.** Supabase > Project Settings > JWT Keys. If the project signs
 with asymmetric keys (ECC or RSA), the `AUTH_JWKS_URL` below is all that is
@@ -130,6 +142,9 @@ SECRETS="DATABASE_URL=satmart-database-url:latest\
 ,RAZORPAY_WEBHOOK_SECRET=satmart-razorpay-webhook-secret:latest\
 ,FCM_SERVICE_ACCOUNT=satmart-fcm-service-account:latest\
 ,TASKS_TOKEN=satmart-tasks-token:latest"
+
+# The same, with the API's own database login instead of the owner's.
+API_SECRETS="${SECRETS/satmart-database-url:latest/satmart-database-url-api:latest}"
 ```
 
 `TRUSTED_PROXY_HOPS=1` makes the API take each caller's address from the entry
@@ -154,14 +169,41 @@ gcloud run jobs create satmart-cli --image="$IMAGE" --region="$REGION" \
 
 gcloud run jobs execute satmart-migrate --region="$REGION" --wait
 
+# The API's login. The migration created the role; give it a password here
+# and store its address. Nothing is printed.
+API_DB_PASSWORD=$(openssl rand -hex 32)
+printf "ALTER ROLE satmart_api WITH LOGIN PASSWORD '%s';\n" "$API_DB_PASSWORD" | pbcopy
+echo "Paste into Supabase > SQL Editor and run it, then press Enter."; read -r
+pbcopy </dev/null
+gcloud secrets create satmart-database-url-api --replication-policy=automatic
+gcloud secrets add-iam-policy-binding satmart-database-url-api \
+  --member="serviceAccount:$RUNTIME_SA" --role=roles/secretmanager.secretAccessor
+# Same pooler address as the owner's, with user satmart_api.<project ref>.
+printf 'postgresql+asyncpg://satmart_api.%s:%s@%s:5432/postgres' \
+  "$SUPABASE_REF" "$API_DB_PASSWORD" "POOLER_HOST" \
+  | gcloud secrets versions add satmart-database-url-api --data-file=-
+unset API_DB_PASSWORD
+
 gcloud run deploy satmart-api --image="$IMAGE" --region="$REGION" \
   --service-account="$RUNTIME_SA" --allow-unauthenticated \
   --cpu=1 --memory=512Mi --concurrency=40 --min-instances=0 --max-instances=3 \
-  --set-env-vars="$ENV_VARS" --set-secrets="$SECRETS"
+  --set-env-vars="$ENV_VARS" --set-secrets="$API_SECRETS"
 
 API_URL=$(gcloud run services describe satmart-api --region="$REGION" --format='value(status.url)')
 curl -fsS "$API_URL/readyz"
 ```
+
+The SQL Editor may keep the statement, password included, in its history:
+delete that entry afterwards.
+
+`POOLER_HOST` is the host in the owner's session pooler string, e.g.
+`aws-0-ap-south-1.pooler.supabase.com`. If `/readyz` fails with a password
+error, check the user is `satmart_api.<project ref>`, not plain `satmart_api`.
+
+The jobs and the API share `RUNTIME_SA`, so that account can read both
+database secrets. For full separation, give the jobs their own service account
+with access to `satmart-database-url`, and the API's account access to
+`satmart-database-url-api` only.
 
 Leave the old system running. Nothing in it changes until the cut-over.
 
@@ -243,6 +285,31 @@ Supabase is now only the sign-in provider. In its dashboard:
   a new secret key and delete the legacy `service_role` key. The old dashboard
   and functions used it, so it has been in more places than it should be. The
   API never uses it, so nothing here changes.
+
+### 10. Retire the old system's tables, after the cut-over
+
+The old tables are in the `public` schema of this same database, with
+customers' names, phones, addresses and orders. The old apps read them with
+the public anon key, which is inside every old app build, so they must be
+closed, not just left unused. In Supabase > SQL Editor:
+
+1. **Freeze, at the cut-over** (after the last `import-legacy`). The old apps
+   stop working; nothing is deleted.
+
+   ```sql
+   REVOKE ALL ON ALL TABLES IN SCHEMA public FROM anon, authenticated;
+   REVOKE ALL ON ALL SEQUENCES IN SCHEMA public FROM anon, authenticated;
+   REVOKE EXECUTE ON ALL FUNCTIONS IN SCHEMA public FROM anon, authenticated;
+   ```
+
+   Also delete the old edge functions, and the old Razorpay webhook.
+2. **Keep a copy.** Download a backup (Database > Backups), or `pg_dump
+   --schema=public` to an encrypted file, kept outside the laptop.
+3. **Drop, about 30 days later** if nothing was missed: `DROP` each old table
+   (list them with `\dt public.*` first), and empty and delete the old
+   `product-images` bucket.
+4. **Keys:** delete the legacy `service_role` key (step 9). Old shop-PC sync
+   configs held it.
 
 ## Running an operator command
 
