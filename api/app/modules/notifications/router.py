@@ -38,7 +38,13 @@ class DeviceOut(BaseModel):
 
 @router.put("/me/devices", status_code=204)
 async def register_device(user: CurrentUser, device: DeviceIn, session: Session) -> None:
-    """Turns on push notifications for this device. Call again whenever the token changes."""
+    """Turns on push notifications for this device. Call again whenever the token changes.
+
+    A token belongs to whoever registered it last: on a shared phone the person
+    signed in now gets the notifications, even if the last one never signed out.
+    Taking a token over needs the token itself, which only the device (and this
+    API) knows, and would only send the taker's own notifications to that phone.
+    """
     if device.app is DeviceApp.DASHBOARD and not await tenancy_repository.list_memberships_of_user(
         session, user_id=user.id
     ):

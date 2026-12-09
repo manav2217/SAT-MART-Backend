@@ -133,9 +133,12 @@ def for_delivery(order: Order, previous: OrderStatus | None, status: OrderStatus
     )
 
 
-def refund_needed(order: Order) -> Message:
-    return Message(
-        f"Refund needed for order #{order.order_no}",
-        f"{rupees(order.total_paise)} was paid online for an order that is cancelled.",
-        _data(order, order.status),
+def refund_needed(order: Order, *, paid_twice: str | None = None) -> Message:
+    """paid_twice: the provider's id of an extra payment for an order already paid."""
+    body = (
+        f"{rupees(order.total_paise)} was paid a second time online (payment {paid_twice}). "
+        "Refund that payment; the order itself is paid."
+        if paid_twice
+        else f"{rupees(order.total_paise)} was paid online for an order that is cancelled."
     )
+    return Message(f"Refund needed for order #{order.order_no}", body, _data(order, order.status))

@@ -121,11 +121,19 @@ async def complete_run(
     run = await _running(session, scope, run_id)
     # An empty run usually means the source could not be read. Hiding the whole
     # catalogue because of that would empty the shop, so nothing is hidden.
+    message = data.message
     if data.discontinue_missing and run.items_upserted > 0:
-        run.items_discontinued = await ingest.discontinue_missing(session, scope, run.id)
+        missing = await ingest.discontinue_missing(session, scope, run.id)
+        run.items_discontinued = missing.hidden
+        if missing.held_back:
+            note = (
+                f"{missing.held_back} items were not in this run and were left on sale: "
+                "too many to be real. Check that the shop computer reads the whole stock list."
+            )
+            message = f"{note} {message}" if message else note
     run.status = SyncStatus.OK
     run.finished_at = datetime.now(UTC)
-    run.message = data.message
+    run.message = message[:500] if message else None
     await session.flush()
     return run
 

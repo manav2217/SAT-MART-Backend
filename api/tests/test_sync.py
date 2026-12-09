@@ -374,6 +374,46 @@ async def test_an_empty_run_hides_nothing(api: AsyncClient, db_session: AsyncSes
     assert (await items_of(db_session, shop))["T1"].discontinued is False
 
 
+def stock(count: int) -> list[dict[str, Any]]:
+    return [
+        {"external_id": f"S{n}", "name": f"Item {n}", "price_paise": 1000} for n in range(count)
+    ]
+
+
+async def test_a_run_that_missed_most_of_the_catalogue_hides_nothing(
+    api: AsyncClient, db_session: AsyncSession
+) -> None:
+    """A half-read export must not empty the shop."""
+    shop = await make_shop(db_session, "sat-mart")
+    agent = await agent_for(api, db_session, shop)
+    everything = stock(100)
+    await agent.sync(*everything)
+
+    partial = await agent.sync(*everything[:40], message="read 40 rows")
+
+    assert (partial["status"], partial["items_discontinued"]) == ("ok", 0)
+    assert partial["message"].startswith("60 items were not in this run and were left on sale")
+    assert partial["message"].endswith("read 40 rows")
+    assert not any(item.discontinued for item in (await items_of(db_session, shop)).values())
+
+    # Half missing is still believable: those are hidden.
+    run = await agent.sync(*everything[:50])
+    assert (run["items_discontinued"], run["message"]) == (50, None)
+
+
+async def test_a_small_shop_can_lose_many_of_its_few_items(
+    api: AsyncClient, db_session: AsyncSession
+) -> None:
+    shop = await make_shop(db_session, "sat-mart")
+    agent = await agent_for(api, db_session, shop)
+    everything = stock(30)
+    await agent.sync(*everything)
+
+    run = await agent.sync(*everything[:5])
+
+    assert run["items_discontinued"] == 25
+
+
 async def test_hiding_missing_items_can_be_switched_off(
     api: AsyncClient, db_session: AsyncSession
 ) -> None:

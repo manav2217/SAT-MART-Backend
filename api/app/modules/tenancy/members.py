@@ -6,6 +6,9 @@ handles passwords. This relies on the provider only putting a confirmed email
 address in its tokens.
 """
 
+import hashlib
+import hmac
+import secrets
 from datetime import UTC, datetime, timedelta
 from typing import Annotated
 from uuid import UUID
@@ -15,6 +18,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 from sqlalchemy import ColumnElement, and_, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.config import Settings, get_settings
 from app.core.db import get_session
 from app.core.errors import AppError, conflict, not_found
 from app.modules.identity.deps import CurrentUser
@@ -116,6 +120,17 @@ class InvitationOut(BaseModel):
     created_at: datetime
 
 
+class InvitationCreated(InvitationOut):
+    # Shown once. Pass it on to the person: they need it to accept.
+    code: str
+    # The dashboard address with the code, when DASHBOARD_URL is set.
+    accept_url: str | None
+
+
+class AcceptIn(BaseModel):
+    code: Annotated[str, Field(min_length=1, max_length=100)]
+
+
 class MyInvitation(BaseModel):
     id: UUID
     store_id: UUID
@@ -127,6 +142,10 @@ class MyInvitation(BaseModel):
 class AcceptedInvitation(BaseModel):
     store_id: UUID
     role: Role
+
+
+def _hash_code(code: str) -> str:
+    return hashlib.sha256(code.strip().encode()).hexdigest()
 
 
 def _pending() -> ColumnElement[bool]:
@@ -142,9 +161,15 @@ def _of_store(context: StoreContext) -> ColumnElement[bool]:
 
 
 @router.post("/admin/stores/{store_id}/invitations", status_code=201)
-async def invite(context: Manager, data: InvitationIn, session: Session) -> InvitationOut:
-    """Offers a role to an email address. No email is sent: tell the person to
-    sign in to the dashboard with that address, where they can accept.
+async def invite(
+    context: Manager,
+    data: InvitationIn,
+    session: Session,
+    settings: Annotated[Settings, Depends(get_settings)],
+) -> InvitationCreated:
+    """Offers a role to an email address. No email is sent: send the person the
+    `accept_url` (or the `code`). They sign in to the dashboard with that address
+    and accept with the code, which is not shown again.
 
     Inviting the same address again replaces the earlier invitation.
     """
@@ -174,7 +199,9 @@ async def invite(context: Manager, data: InvitationIn, session: Session) -> Invi
             "Too many invitations are waiting",
             "Cancel some that are no longer needed.",
         )
+    code = secrets.token_urlsafe(12)
     invitation = Invitation(
+        code_hash=_hash_code(code),
         tenant_id=context.tenant_id,
         store_id=context.store_id,
         email=data.email,
@@ -185,7 +212,12 @@ async def invite(context: Manager, data: InvitationIn, session: Session) -> Invi
     session.add(invitation)
     await session.flush()
     await session.refresh(invitation)
-    return InvitationOut.model_validate(invitation)
+    dashboard = settings.dashboard_url
+    return InvitationCreated(
+        **InvitationOut.model_validate(invitation).model_dump(),
+        code=code,
+        accept_url=f"{dashboard.rstrip('/')}/?invite={code}" if dashboard else None,
+    )
 
 
 @router.get("/admin/stores/{store_id}/invitations")
@@ -239,9 +271,9 @@ async def list_my_invitations(user: CurrentUser, session: Session) -> list[MyInv
 
 @router.post("/me/invitations/{invitation_id}/accept")
 async def accept_invitation(
-    user: CurrentUser, invitation_id: UUID, session: Session
+    user: CurrentUser, invitation_id: UUID, data: AcceptIn, session: Session
 ) -> AcceptedInvitation:
-    """Joins the store with the role that was offered."""
+    """Joins the store with the role that was offered, given the invitation's code."""
     invitation = (
         await session.scalar(
             select(Invitation)
@@ -254,6 +286,15 @@ async def accept_invitation(
     )
     if invitation is None:
         raise not_found("invitation")
+    if invitation.code_hash is None or not hmac.compare_digest(
+        invitation.code_hash, _hash_code(data.code)
+    ):
+        raise AppError(
+            422,
+            "invitation.wrong_code",
+            "That invitation code is not right",
+            "Use the code or link from the person who invited you.",
+        )
     invitation.accepted_at = datetime.now(UTC)
     membership = await session.scalar(
         select(Membership).where(

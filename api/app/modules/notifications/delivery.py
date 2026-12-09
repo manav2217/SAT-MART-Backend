@@ -67,7 +67,11 @@ async def _jobs(session: AsyncSession, event: OutboxEvent) -> list[tuple[list[st
     admins = await _staff_tokens(session, order, ADMIN_ROLES)
 
     if event.kind == hooks.REFUND_NEEDED:
-        return [(admins, messages.refund_needed(order), True)]
+        paid_twice = payload.get("paid_twice")
+        message = messages.refund_needed(
+            order, paid_twice=paid_twice if isinstance(paid_twice, str) else None
+        )
+        return [(admins, message, True)]
     if event.kind != hooks.ORDER_STATUS_CHANGED:
         return []
 

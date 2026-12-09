@@ -331,6 +331,7 @@ async def test_an_item_that_is_not_on_sale_cannot_be_ordered(
     unavailable = [
         await add_item(db_session, shop, "Hidden", is_active=False),
         await add_item(db_session, shop, "Gone", discontinued=True),
+        await add_item(db_session, shop, "No price yet", price_paise=0, mrp_paise=0),
         await add_item(db_session, other, "Another shop's"),
         await add_item(db_session, branch, "Another outlet's"),
     ]

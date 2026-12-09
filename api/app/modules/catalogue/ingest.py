@@ -15,7 +15,7 @@ from decimal import Decimal
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import Boolean, func, literal_column, select, update
+from sqlalchemy import Boolean, and_, func, literal_column, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -104,21 +104,43 @@ async def upsert_items(
     return UpsertResult(upserted=len(rows), created=sum(1 for flag in inserted if flag))
 
 
-async def discontinue_missing(session: AsyncSession, scope: StoreScope, run_id: UUID) -> int:
-    """Hides synced items the run did not see. Never deletes: orders refer to them."""
-    result = await session.execute(
-        update(Item)
-        .where(
-            Item.tenant_id == scope.tenant_id,
-            Item.store_id == scope.store_id,
-            Item.source == ItemSource.SYNC,
-            ~Item.discontinued,
-            Item.sync_run_id.is_distinct_from(run_id),
-        )
-        .values(discontinued=True)
-        .returning(Item.id)
+@dataclass(frozen=True)
+class Missing:
+    hidden: int
+    # Set when nothing was hidden because too much was missing.
+    held_back: int = 0
+
+
+# A run that misses more than this share of the synced items on display (and
+# more than MIN_HELD_BACK of them) most likely read only part of the source.
+MAX_MISSING_SHARE = 0.5
+MIN_HELD_BACK = 25
+
+
+async def discontinue_missing(session: AsyncSession, scope: StoreScope, run_id: UUID) -> Missing:
+    """Hides synced items the run did not see. Never deletes: orders refer to them.
+
+    Hides nothing when the run missed most of the catalogue: a half-read export
+    must not empty the shop. The next full run hides what is really gone.
+    """
+    synced_on_display = and_(
+        Item.tenant_id == scope.tenant_id,
+        Item.store_id == scope.store_id,
+        Item.source == ItemSource.SYNC,
+        ~Item.discontinued,
     )
-    return len(result.all())
+    not_seen = Item.sync_run_id.is_distinct_from(run_id)
+    total, missing = (
+        await session.execute(
+            select(func.count(), func.count().filter(not_seen)).where(synced_on_display)
+        )
+    ).one()
+    if missing > MIN_HELD_BACK and missing > total * MAX_MISSING_SHARE:
+        return Missing(hidden=0, held_back=missing)
+    result = await session.execute(
+        update(Item).where(synced_on_display, not_seen).values(discontinued=True).returning(Item.id)
+    )
+    return Missing(hidden=len(result.all()))
 
 
 async def _ensure_categories(

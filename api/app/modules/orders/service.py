@@ -236,7 +236,7 @@ async def place_order(
 
 
 def _check_line(item: Item | None, item_id: UUID, qty: Decimal) -> None:
-    if item is None or not item.is_active or item.discontinued:
+    if item is None or not item.is_active or item.discontinued or item.price_paise <= 0:
         raise _refuse(
             "order.item_unavailable",
             "An item in your cart is no longer available",

@@ -206,6 +206,18 @@ async def mark_paid(
         logger.error("payment amount mismatch for order %s", payment.order_id)
         return True
     if payment.status is PaymentRecordStatus.PAID:
+        if payment.provider_payment_id not in (None, provider_payment_id):
+            # Two attempts on one provider order both took the money (a bank
+            # that confirmed late). Told once: the provider repeats its events.
+            order = await order_repository.lock_order(session, payment.order_id)
+            assert order is not None  # noqa: S101 - payments.order_id is a foreign key
+            raw_so_far = payment.raw or {}
+            extra: list[str] = raw_so_far.get("extra_payments", [])
+            if provider_payment_id not in extra:
+                logger.error("second payment received for order %s", order.id)
+                payment.raw = {**raw_so_far, "extra_payments": [*extra, provider_payment_id]}
+                notify.refund_needed(session, order, paid_twice=provider_payment_id)
+                await session.flush()
         return True
 
     order = await order_repository.lock_order(session, payment.order_id)
@@ -215,8 +227,10 @@ async def mark_paid(
     payment.raw = raw
 
     if order.payment_status is PaymentStatus.PAID:
-        # A second payment for an order already paid: the money must go back.
+        # A second payment for an order already paid: that money must go back.
+        # The order stays paid; the owner refunds this payment by hand.
         logger.error("second payment received for order %s", order.id)
+        notify.refund_needed(session, order, paid_twice=provider_payment_id)
     elif order.status is OrderStatus.PENDING_PAYMENT:
         order.payment_status = PaymentStatus.PAID
         await order_service.transition(
@@ -236,7 +250,12 @@ async def mark_paid(
 async def mark_failed(
     session: AsyncSession, *, provider_order_id: str, provider_payment_id: str, raw: dict[str, Any]
 ) -> bool:
-    """Records a failed attempt. The customer may try again until the order expires."""
+    """Records a failed attempt. The customer may try again until the order expires.
+
+    The payment stays open: trying again reuses the same provider order, which
+    the provider lets be paid at most once. Opening a new one for each attempt
+    would let a slow first attempt and a retry both take the money.
+    """
     payment = await _lock_payment(session, provider_order_id)
     if payment is None:
         return False
@@ -244,7 +263,6 @@ async def mark_failed(
         return True
     order = await order_repository.lock_order(session, payment.order_id)
     assert order is not None  # noqa: S101
-    payment.status = PaymentRecordStatus.FAILED
     payment.provider_payment_id = provider_payment_id
     payment.raw = raw
     if order.payment_status is PaymentStatus.PENDING:

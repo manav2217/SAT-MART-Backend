@@ -90,13 +90,14 @@ async def test_customers_browse_without_signing_in(
     }
 
 
-async def test_customers_do_not_see_hidden_or_discontinued_items(
+async def test_customers_do_not_see_hidden_discontinued_or_unpriced_items(
     api: AsyncClient, db_session: AsyncSession
 ) -> None:
     shop = await make_shop(db_session, "sat-mart")
     await add_item(db_session, shop, "Visible")
     hidden = await add_item(db_session, shop, "Hidden", is_active=False)
     gone = await add_item(db_session, shop, "Gone", discontinued=True)
+    free = await add_item(db_session, shop, "No price yet", price_paise=0, mrp_paise=0)
     await add_category(db_session, shop, "Hidden category", is_active=False)
 
     listing = await api.get(f"{shop.public}/items")
@@ -104,6 +105,8 @@ async def test_customers_do_not_see_hidden_or_discontinued_items(
     assert [item["name"] for item in listing.json()["items"]] == ["Visible"]
     assert (await api.get(f"{shop.public}/items/{hidden.id}")).status_code == 404
     assert (await api.get(f"{shop.public}/items/{gone.id}")).status_code == 404
+    assert (await api.get(f"{shop.public}/items/{free.id}")).status_code == 404
+    assert (await api.get(f"{shop.public}/items/count")).json() == {"count": 1}
     assert (await api.get(f"{shop.public}/categories")).json() == []
 
 

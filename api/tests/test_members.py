@@ -9,6 +9,7 @@ from httpx import AsyncClient
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.config import get_settings
 from app.core.errors import AppError
 from app.modules.identity.models import User
 from app.modules.tenancy import members
@@ -216,7 +217,11 @@ async def test_someone_invited_by_email_joins_with_the_offered_role(
             "expires_at": invitation["expires_at"],
         }
     ]
-    accepted = await api.post(f"/v1/me/invitations/{invitation['id']}/accept", headers=kiran)
+    accepted = await api.post(
+        f"/v1/me/invitations/{invitation['id']}/accept",
+        json={"code": invitation["code"]},
+        headers=kiran,
+    )
 
     assert (accepted.status_code, accepted.json()) == (
         200,
@@ -227,7 +232,11 @@ async def test_someone_invited_by_email_joins_with_the_offered_role(
     # Used up.
     assert (await api.get("/v1/me/invitations", headers=kiran)).json() == []
     assert (await api.get(f"{shop.admin}/invitations", headers=as_user(shop.owner))).json() == []
-    again = await api.post(f"/v1/me/invitations/{invitation['id']}/accept", headers=kiran)
+    again = await api.post(
+        f"/v1/me/invitations/{invitation['id']}/accept",
+        json={"code": invitation["code"]},
+        headers=kiran,
+    )
     assert (again.status_code, again.json()["code"]) == (404, "invitation.not_found")
     assert (await invite(api, shop, "kiran@example.in")).json()["code"] == "member.exists"
 
@@ -244,9 +253,11 @@ async def test_an_invitation_is_only_for_the_address_it_names(
     for subject in ("mallory", "phone-only-user"):
         me = as_user(subject)
         assert (await api.get("/v1/me/invitations", headers=me)).json() == []
-        assert (await api.post(accept, headers=me)).status_code == 404
+        assert (
+            await api.post(accept, json={"code": invitation["code"]}, headers=me)
+        ).status_code == 404
     assert (await api.get("/v1/me/invitations")).status_code == 401
-    assert (await api.post(accept)).status_code == 401
+    assert (await api.post(accept, json={"code": invitation["code"]})).status_code == 401
 
     assert len(list(await db_session.scalars(select(Membership)))) == 3
     row = await db_session.get(Invitation, UUID(invitation["id"]))
@@ -268,7 +279,11 @@ async def test_an_invitation_that_expired_or_was_cancelled_is_worthless(
 
     assert (await api.get("/v1/me/invitations", headers=kiran)).json() == []
     assert (
-        await api.post(f"/v1/me/invitations/{expired['id']}/accept", headers=kiran)
+        await api.post(
+            f"/v1/me/invitations/{expired['id']}/accept",
+            json={"code": expired["code"]},
+            headers=kiran,
+        )
     ).status_code == 404
     assert (await api.get(f"{shop.admin}/invitations", headers=as_user(shop.owner))).json() == []
 
@@ -285,7 +300,11 @@ async def test_an_invitation_that_expired_or_was_cancelled_is_worthless(
 
     assert (await api.get("/v1/me/invitations", headers=kiran)).json() == []
     assert (
-        await api.post(f"/v1/me/invitations/{cancelled['id']}/accept", headers=kiran)
+        await api.post(
+            f"/v1/me/invitations/{cancelled['id']}/accept",
+            json={"code": cancelled["code"]},
+            headers=kiran,
+        )
     ).status_code == 404
     assert (await api.get(shop.admin, headers=kiran)).status_code == 404
     assert len(list(await db_session.scalars(select(Membership)))) == 6
@@ -310,9 +329,13 @@ async def test_inviting_the_same_address_again_replaces_the_earlier_offer(
         (elsewhere["id"], "staff"),
     }
     assert (
-        await api.post(f"/v1/me/invitations/{first['id']}/accept", headers=kiran)
+        await api.post(
+            f"/v1/me/invitations/{first['id']}/accept", json={"code": first["code"]}, headers=kiran
+        )
     ).status_code == 404
-    accepted = await api.post(f"/v1/me/invitations/{second['id']}/accept", headers=kiran)
+    accepted = await api.post(
+        f"/v1/me/invitations/{second['id']}/accept", json={"code": second["code"]}, headers=kiran
+    )
     assert accepted.json()["role"] == "staff"
 
 
@@ -356,7 +379,9 @@ async def test_accepting_does_not_change_the_role_of_someone_who_already_works_t
     verifier.emails[shop.owner] = "boss@example.in"
 
     accepted = await api.post(
-        f"/v1/me/invitations/{invitation['id']}/accept", headers=as_user(shop.owner)
+        f"/v1/me/invitations/{invitation['id']}/accept",
+        json={"code": invitation["code"]},
+        headers=as_user(shop.owner),
     )
 
     assert accepted.json() == {"store_id": str(shop.store_id), "role": "owner"}
@@ -381,3 +406,37 @@ async def test_a_user_sets_their_own_name(api: AsyncClient, db_session: AsyncSes
         "full_name"
     ] is None
     assert (await api.patch("/v1/me", json={"full_name": "X"})).status_code == 401
+
+
+async def test_accepting_needs_the_invitation_code(
+    api: AsyncClient, db_session: AsyncSession, verifier: FakeTokenVerifier
+) -> None:
+    """Someone who registered the invited address first, without the code the
+    owner passed on to the real person, cannot take the role."""
+    shop = await staffed_shop(db_session)
+    verifier.emails["impostor"] = "kiran@example.in"
+    invitation = (await invite(api, shop, "kiran@example.in", "owner")).json()
+    accept = f"/v1/me/invitations/{invitation['id']}/accept"
+    impostor = as_user("impostor")
+
+    for body in ({"code": "guess"}, {"code": invitation["code"] + "x"}):
+        wrong = await api.post(accept, json=body, headers=impostor)
+        assert (wrong.status_code, wrong.json()["code"]) == (422, "invitation.wrong_code")
+    assert (await api.post(accept, headers=impostor)).status_code == 422  # no code at all
+
+    row = await db_session.get(Invitation, UUID(invitation["id"]))
+    assert row is not None and row.accepted_at is None
+    assert row.code_hash is not None and invitation["code"] not in row.code_hash
+    listed = (await api.get(f"{shop.admin}/invitations", headers=as_user(shop.owner))).json()
+    assert "code" not in listed[0]  # shown once, when inviting
+
+
+async def test_the_invitation_gives_a_link_when_the_dashboard_address_is_known(
+    api: AsyncClient, db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    shop = await staffed_shop(db_session)
+    assert (await invite(api, shop, "a@example.in")).json()["accept_url"] is None
+
+    monkeypatch.setattr(get_settings(), "dashboard_url", "https://dash.example.in/")
+    created = (await invite(api, shop, "b@example.in")).json()
+    assert created["accept_url"] == f"https://dash.example.in/?invite={created['code']}"

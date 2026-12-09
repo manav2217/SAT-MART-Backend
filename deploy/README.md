@@ -230,6 +230,20 @@ Razorpay > Webhooks: add `$API_URL/v1/webhooks/razorpay` with the events
 `payment.captured`, `payment.failed` and `order.paid`, and the same secret as
 `satmart-razorpay-webhook-secret`. Keep the old webhook until the cut-over.
 
+### 9. Supabase sign-in, before anyone uses the new system
+
+Supabase is now only the sign-in provider. In its dashboard:
+
+- **Authentication > Sign In / Providers > Email:** turn on *Confirm email*.
+  Staff invitations also need the one-time code from the invite link, but an
+  unconfirmed address should never be able to sign in at all.
+- **Authentication > URL Configuration:** set the Site URL to the dashboard
+  address and list only the dashboard (and the app's deep link) as redirect URLs.
+- **Project Settings > API Keys:** once the old system is switched off, create
+  a new secret key and delete the legacy `service_role` key. The old dashboard
+  and functions used it, so it has been in more places than it should be. The
+  API never uses it, so nothing here changes.
+
 ## Running an operator command
 
 ```bash

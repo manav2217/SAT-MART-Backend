@@ -110,7 +110,10 @@ class Invitation(TimestampMixin, Base):
     """An offer of a role in a store, made to an email address.
 
     The person signs in with the identity provider under that address and
-    accepts. The API never creates logins or handles passwords.
+    accepts with the invitation's code, which the inviter passes on to them.
+    The code means a stranger who registers the address first (if the identity
+    provider ever lets an unconfirmed address sign in) still cannot accept.
+    The API never creates logins or handles passwords.
     """
 
     __tablename__ = "invitations"
@@ -139,3 +142,5 @@ class Invitation(TimestampMixin, Base):
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     accepted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # SHA-256 of the one-time code; the code itself is shown once, when inviting.
+    code_hash: Mapped[str | None] = mapped_column(String(64))

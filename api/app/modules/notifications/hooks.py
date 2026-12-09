@@ -54,6 +54,8 @@ def order_status_changed(
     )
 
 
-def refund_needed(session: AsyncSession, order: Order) -> None:
-    session.add(_notice(order, StaffNoticeKind.REFUND_NEEDED, messages.refund_needed(order)))
-    session.add(OutboxEvent(kind=REFUND_NEEDED, payload={"order_id": str(order.id)}))
+def refund_needed(session: AsyncSession, order: Order, *, paid_twice: str | None = None) -> None:
+    message = messages.refund_needed(order, paid_twice=paid_twice)
+    session.add(_notice(order, StaffNoticeKind.REFUND_NEEDED, message))
+    payload = {"order_id": str(order.id)} | ({"paid_twice": paid_twice} if paid_twice else {})
+    session.add(OutboxEvent(kind=REFUND_NEEDED, payload=payload))

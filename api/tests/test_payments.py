@@ -17,6 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import Settings
 from app.modules.catalogue.models import Item
+from app.modules.notifications.models import StaffNotice, StaffNoticeKind
 from app.modules.orders import service as order_service
 from app.modules.orders.models import Actor, Order, OrderStatus, PaymentStatus
 from app.modules.payments.gateway import (
@@ -388,18 +389,18 @@ async def test_after_a_failed_attempt_the_customer_can_pay_again(
     assert (order.status, order.payment_status) == (S.PENDING_PAYMENT, PaymentStatus.FAILED)
     assert await reserved(db_session, checkout.item) == 2
 
+    # Trying again uses the same provider order, which can be paid only once.
     second_attempt = await opened(api, checkout.id)
+    assert second_attempt == first_attempt
     await deliver(api, razorpay, captured(second_attempt, payment_id="pay_2"))
     # A late "failed" for the paid attempt must not undo the payment.
     await deliver(api, razorpay, failed(second_attempt))
 
-    assert second_attempt != first_attempt
     order = await order_row(db_session, checkout.id)
     assert (order.status, order.payment_status) == (S.PLACED, PaymentStatus.PAID)
-    assert [p.status for p in await payments(db_session)] == [
-        PaymentRecordStatus.FAILED,
-        PaymentRecordStatus.PAID,
-    ]
+    (payment,) = await payments(db_session)
+    assert (payment.status, payment.provider_payment_id) == (PaymentRecordStatus.PAID, "pay_2")
+    assert await refund_notices(db_session) == []
 
 
 @pytest.mark.parametrize("ended_by", ["customer", "time"])
@@ -430,26 +431,58 @@ async def test_money_that_arrives_for_a_cancelled_order_is_marked_for_refund(
     assert payment.status is PaymentRecordStatus.PAID
 
 
-async def test_a_second_payment_for_a_paid_order_does_not_change_the_order(
+async def refund_notices(session: AsyncSession) -> list[str]:
+    rows = await session.scalars(
+        select(StaffNotice).where(StaffNotice.kind == StaffNoticeKind.REFUND_NEEDED)
+    )
+    return [row.body or "" for row in rows]
+
+
+async def test_money_taken_twice_for_one_order_is_flagged_for_refund(
     api: AsyncClient, db_session: AsyncSession, razorpay: FakeRazorpay
 ) -> None:
     checkout = await Checkout.make(api, db_session)
-    first_attempt = await opened(api, checkout.id)
-    await deliver(api, razorpay, failed(first_attempt))
-    second_attempt = await opened(api, checkout.id)
-    await deliver(api, razorpay, captured(second_attempt, payment_id="pay_2"))
+    provider_order = await opened(api, checkout.id)
+    await deliver(api, razorpay, captured(provider_order, payment_id="pay_2"))
     order = await order_row(db_session, checkout.id)
     await order_service.transition(db_session, order, S.CONFIRMED, actor=Actor.STAFF)
 
-    # The bank completes the first attempt after all.
-    await deliver(api, razorpay, captured(first_attempt, payment_id="pay_1"))
+    # The bank completes an earlier attempt after all; the provider repeats it.
+    for _ in range(2):
+        await deliver(api, razorpay, captured(provider_order, payment_id="pay_1"))
+    # Repeats of the payment that counted are not extra money.
+    await deliver(api, razorpay, captured(provider_order, payment_id="pay_2"))
 
     order = await order_row(db_session, checkout.id)
     assert (order.status, order.payment_status) == (S.CONFIRMED, PaymentStatus.PAID)
+    (payment,) = await payments(db_session)
+    assert payment.provider_payment_id == "pay_2"
+    (notice,) = await refund_notices(db_session)
+    assert "payment pay_1" in notice
+
+
+async def test_a_second_payment_record_paid_for_a_paid_order_is_flagged_for_refund(
+    api: AsyncClient, db_session: AsyncSession, razorpay: FakeRazorpay
+) -> None:
+    """Two provider orders for one order (one closed earlier, say by the old
+    system) both paid: the order stays as it is and staff are told."""
+    checkout = await Checkout.make(api, db_session)
+    first_attempt = await opened(api, checkout.id)
+    await db_session.execute(update(Payment).values(status=PaymentRecordStatus.FAILED))
+    second_attempt = await opened(api, checkout.id)
+    assert second_attempt != first_attempt
+    await deliver(api, razorpay, captured(second_attempt, payment_id="pay_2"))
+
+    await deliver(api, razorpay, captured(first_attempt, payment_id="pay_1"))
+
+    order = await order_row(db_session, checkout.id)
+    assert (order.status, order.payment_status) == (S.PLACED, PaymentStatus.PAID)
     assert [p.status for p in await payments(db_session)] == [
         PaymentRecordStatus.PAID,
         PaymentRecordStatus.PAID,
     ]
+    (notice,) = await refund_notices(db_session)
+    assert "payment pay_1" in notice
 
 
 # --- the Razorpay client ----------------------------------------------------

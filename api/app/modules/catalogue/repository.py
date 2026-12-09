@@ -87,10 +87,16 @@ class ItemSort(StrEnum):
 type After = tuple[str, UUID] | tuple[int, str, UUID]
 
 
+def on_sale() -> ColumnElement[bool]:
+    """What shoppers may see and buy. An item without a price (a sync that sent
+    none, or a manual item not priced yet) is never offered for free."""
+    return and_(Item.is_active.is_(True), ~Item.discontinued, Item.price_paise > 0)
+
+
 def _matching(scope: StoreScope, filters: ItemFilter) -> list[ColumnElement[bool]]:
     conditions: list[ColumnElement[bool]] = [_in_store(Item, scope)]
     if filters.only_visible:
-        conditions += [Item.is_active.is_(True), ~Item.discontinued]
+        conditions.append(on_sale())
     if filters.is_active is not None:
         conditions.append(Item.is_active == filters.is_active)
     if filters.discontinued is not None:
@@ -159,7 +165,7 @@ async def get_item(
 ) -> Item | None:
     query = select(Item).where(_in_store(Item, scope), Item.id == item_id)
     if only_visible:
-        query = query.where(Item.is_active, ~Item.discontinued)
+        query = query.where(on_sale())
     return await session.scalar(query)
 
 
