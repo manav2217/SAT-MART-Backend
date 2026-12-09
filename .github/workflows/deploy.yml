@@ -20,7 +20,18 @@ permissions:
 
 jobs:
   deploy:
-    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'
+    # Only code that is on main of this repository may reach production.
+    # `workflow_run`'s `branches` filter matches the head branch *name*, so a
+    # pull request from a fork whose branch is called "main" would pass it once
+    # its CI run succeeds. Hence: the CI run must come from a push (not a pull
+    # request), to main, of this repository. A manual run must be started on main.
+    if: >-
+      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') ||
+      (github.event_name == 'workflow_run' &&
+       github.event.workflow_run.conclusion == 'success' &&
+       github.event.workflow_run.event == 'push' &&
+       github.event.workflow_run.head_branch == 'main' &&
+       github.event.workflow_run.head_repository.full_name == github.repository)
     runs-on: ubuntu-latest
     environment: production
     env:

@@ -188,7 +188,7 @@ gcloud iam workload-identity-pools providers create-oidc satmart-backend \
   --location=global --workload-identity-pool=github \
   --issuer-uri=https://token.actions.githubusercontent.com \
   --attribute-mapping="google.subject=assertion.sub,attribute.repository=assertion.repository,attribute.ref=assertion.ref" \
-  --attribute-condition="assertion.repository == '$GITHUB_REPO' && assertion.ref == 'refs/heads/main'"
+  --attribute-condition="assertion.repository == '$GITHUB_REPO' && assertion.ref == 'refs/heads/main' && assertion.job_workflow_ref == '$GITHUB_REPO/.github/workflows/deploy.yml@refs/heads/main'"
 gcloud iam service-accounts add-iam-policy-binding "$DEPLOY_SA" --role=roles/iam.workloadIdentityUser \
   --member="principalSet://iam.googleapis.com/projects/$PROJECT_NUMBER/locations/global/workloadIdentityPools/github/attribute.repository/$GITHUB_REPO"
 
@@ -199,9 +199,24 @@ gh variable set GCP_WORKLOAD_IDENTITY_PROVIDER --repo "$GITHUB_REPO" \
   --body "projects/$PROJECT_NUMBER/locations/global/workloadIdentityPools/github/providers/satmart-backend"
 ```
 
-Only workflows running on `main` of this repository can deploy. In GitHub >
-Settings > Environments, open `production` (created by the first run) to add
-required reviewers if deploys should wait for an approval.
+Only the Deploy workflow, running from `main` of this repository, can sign in
+to Google Cloud. Inside the workflow, a deploy starts only for a CI run that
+came from a push to `main` of this repository, never for a pull request, not
+even one from a fork whose branch is also called `main`.
+
+A project set up before this condition existed: update the provider once.
+
+```bash
+gcloud iam workload-identity-pools providers update-oidc satmart-backend \
+  --location=global --workload-identity-pool=github \
+  --attribute-condition="assertion.repository == '$GITHUB_REPO' && assertion.ref == 'refs/heads/main' && assertion.job_workflow_ref == '$GITHUB_REPO/.github/workflows/deploy.yml@refs/heads/main'"
+```
+
+In GitHub > Settings > Environments, open `production` (created by the first
+run) and add required reviewers, so every deploy waits for an approval, and
+limit its deployment branches to `main`. If the repository is public, also set
+Settings > Actions > General > "Require approval for all outside
+collaborators" for workflows from forks.
 
 Then run the Deploy workflow once by hand (Actions > Deploy > Run workflow) and
 check that it finishes green.
