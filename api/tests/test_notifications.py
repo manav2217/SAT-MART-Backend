@@ -506,6 +506,63 @@ async def test_a_retry_succeeds_once_the_service_is_back(
     assert (event.done_at, event.last_error) == (now + timedelta(minutes=2), None)
 
 
+async def test_an_event_being_sent_is_claimed_and_its_row_unlocked(
+    api: AsyncClient, db_session: AsyncSession
+) -> None:
+    """While the push service is called, the event is committed as claimed: no row
+    lock or transaction is held, and another sender does not pick it up too."""
+    shop, salt = await a_shop(db_session)
+    await register(api, shop.owner, "dashboard")
+    await placed(api, shop, cart((salt, 1)))
+    now = datetime.now(UTC) + timedelta(seconds=5)
+    seen_during_send: list[dict[str, int]] = []
+
+    class CheckingSender(FakeSender):
+        async def send(
+            self, tokens: list[str], message: Message, *, link: str | None = None
+        ) -> list[SendResult]:
+            # Not inside the claiming transaction any more: a second run sees
+            # the claim and has nothing to do.
+            assert not db_session.in_nested_transaction()
+            seen_during_send.append(await delivery.deliver_pending(db_session, self, now=now))
+            return await super().send(tokens, message, link=link)
+
+    counts = await delivery.deliver_pending(db_session, CheckingSender(), now=now)
+
+    assert counts["sent"] == 1
+    assert [seen["events"] for seen in seen_during_send] == [0]
+    [event] = await queue(db_session)
+    assert event.done_at == now
+
+
+async def test_an_event_whose_sender_stopped_is_sent_again_later(
+    api: AsyncClient, db_session: AsyncSession
+) -> None:
+    shop, salt = await a_shop(db_session)
+    await register(api, shop.owner, "dashboard")
+    await placed(api, shop, cart((salt, 1)))
+    now = datetime.now(UTC) + timedelta(seconds=5)
+
+    class StoppingSender(FakeSender):
+        async def send(
+            self, tokens: list[str], message: Message, *, link: str | None = None
+        ) -> list[SendResult]:
+            raise asyncio.CancelledError  # the instance was stopped mid-send
+
+    with pytest.raises(asyncio.CancelledError):
+        await delivery.deliver_pending(db_session, StoppingSender(), now=now)
+
+    [event] = await queue(db_session)
+    assert (event.done_at, event.attempts) == (None, 0)
+    assert event.next_attempt_at == now + delivery.CLAIM_FOR
+    sender = FakeSender()
+    assert (await delivery.deliver_pending(db_session, sender, now=now + timedelta(minutes=1)))[
+        "events"
+    ] == 0
+    later = await delivery.deliver_pending(db_session, sender, now=now + delivery.CLAIM_FOR)
+    assert later["sent"] == 1
+
+
 async def test_without_push_set_up_the_queue_is_cleared_and_old_entries_are_deleted(
     api: AsyncClient, db_session: AsyncSession
 ) -> None:

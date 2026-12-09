@@ -5,6 +5,7 @@ from typing import Any
 
 import pytest
 from httpx import AsyncClient
+from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -680,3 +681,47 @@ async def test_the_staff_catalogue_needs_a_login(
     assert (
         await api.post(f"{shop.admin}/items", json={"name": "X", "price_paise": 1})
     ).status_code == 401
+
+
+# --- search and caching (B17) ------------------------------------------------
+
+
+async def test_name_search_uses_the_trigram_index(owner_session: AsyncSession) -> None:
+    # As the owner, who may ANALYZE. Proves the index fits the query the API
+    # runs (store filter plus ILIKE on a varchar column). On test-sized data the
+    # planner rightly prefers reading the table, so that choice is turned off.
+    shop = await make_shop(owner_session, "sat-mart")
+    await owner_session.execute(
+        text(
+            "INSERT INTO app.items (id, tenant_id, store_id, name, price_paise, mrp_paise) "
+            "SELECT gen_random_uuid(), :tenant, :store, 'Item ' || n, 1000, 1000 "
+            "FROM generate_series(1, 20000) AS n"
+        ),
+        {"tenant": shop.tenant_id, "store": shop.store_id},
+    )
+    await add_item(owner_session, shop, "Tata Salt")
+    await owner_session.execute(text("ANALYZE app.items"))
+    await owner_session.execute(text("SET LOCAL enable_seqscan = off"))
+    plan = "\n".join(
+        await owner_session.scalars(
+            text("EXPLAIN SELECT id FROM app.items WHERE store_id = :s AND name ILIKE :q"),
+            {"s": shop.store_id, "q": "%salt%"},
+        )
+    )
+    assert "ix_items_name_trgm" in plan
+
+
+async def test_what_shoppers_browse_may_be_cached_briefly_and_admin_lists_not(
+    api: AsyncClient, db_session: AsyncSession
+) -> None:
+    shop = await make_shop(db_session, "sat-mart")
+    item = await add_item(db_session, shop, "Tata Salt")
+
+    for path in ("/categories", "/items", "/items/count", f"/items/{item.id}", "/banners"):
+        response = await api.get(f"{shop.public}{path}")
+        assert response.status_code == 200, path
+        assert response.headers["cache-control"] == "public, max-age=30", path
+    missing = await api.get(f"{shop.public}/items/{uuid7()}")
+    assert "cache-control" not in missing.headers
+    admin = await api.get(f"{shop.admin}/items", headers=as_user(shop.owner))
+    assert "public" not in admin.headers.get("cache-control", "")

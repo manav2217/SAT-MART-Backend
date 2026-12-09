@@ -85,7 +85,12 @@ async def _user_if_signed_in(
 def client_hash(request: Request, settings: Settings) -> str:
     """A fingerprint of the sender's address. The address itself is not kept."""
     address = client_address(request, settings.trusted_proxy_hops)
-    secret = settings.tasks_token.get_secret_value() if settings.tasks_token else "app-errors"
+    # Production always has its own secret (see config); elsewhere a fixed one will do.
+    secret = (
+        settings.fingerprint_secret.get_secret_value()
+        if settings.fingerprint_secret
+        else "app-errors"
+    )
     return hmac.new(secret.encode(), address.encode(), hashlib.sha256).hexdigest()[:32]
 
 

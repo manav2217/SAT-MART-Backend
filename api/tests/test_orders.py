@@ -398,16 +398,55 @@ async def test_a_customer_cannot_flood_a_store_with_orders(
     salt = await add_item(db_session, shop, "Tata Salt", stock=100)
     theirs = await add_item(db_session, other, "Salt", stock=100)
     for _ in range(5):
-        await placed(api, shop, cart((salt, 1)))
+        order = await placed(api, shop, cart((salt, 1)))
+        # Cancelled, so the limit on open cash orders does not stop them first.
+        await api.post(f"/v1/orders/{order['id']}/cancel", headers=as_user(CUSTOMER))
 
     sixth = await place(api, shop, cart((salt, 1)))
 
     assert sixth.status_code == 429
     assert sixth.json()["code"] == "order.too_many"
-    assert await reserved(db_session, salt) == 5
+    assert await reserved(db_session, salt) == 0
     # The limit is per customer and per store.
     assert (await place(api, shop, cart((salt, 1)), who="bina")).status_code == 201
     assert (await place(api, other, cart((theirs, 1)))).status_code == 201
+
+
+async def test_a_customer_has_few_open_cash_orders(
+    api: AsyncClient, db_session: AsyncSession
+) -> None:
+    """Cash orders hold stock with no time limit; they cannot be used to empty the shop."""
+    shop = await make_shop(db_session, "sat-mart")
+    salt = await add_item(db_session, shop, "Tata Salt", stock=100)
+    orders = [await placed(api, shop, cart((salt, 1))) for _ in range(service.MAX_OPEN_CASH_ORDERS)]
+
+    refused = await place(api, shop, cart((salt, 1)))
+
+    assert refused.status_code == 409
+    assert refused.json()["code"] == "order.too_many_open"
+    assert refused.json()["max_open"] == service.MAX_OPEN_CASH_ORDERS
+    assert (await place(api, shop, cart((salt, 1)), who="bina")).status_code == 201
+    # Once one is finished with, another can be placed.
+    await api.post(f"/v1/orders/{orders[0]['id']}/cancel", headers=as_user(CUSTOMER))
+    assert (await place(api, shop, cart((salt, 1)))).status_code == 201
+
+
+async def test_one_order_takes_a_limited_quantity_of_an_item(
+    api: AsyncClient, db_session: AsyncSession
+) -> None:
+    shop = await make_shop(db_session, "sat-mart")
+    rice = await add_item(db_session, shop, "Rice", stock=500)
+    limit = int(service.MAX_LINE_QTY)
+
+    refused = await place(api, shop, cart((rice, limit + 1)))
+    # Two lines of the same item count as one.
+    split = await place(api, shop, cart((rice, limit), (rice, 1)))
+
+    assert refused.status_code == 409
+    assert refused.json()["code"] == "order.qty_limit"
+    assert refused.json()["max_qty"] == str(limit)
+    assert split.json()["code"] == "order.qty_limit"
+    assert (await place(api, shop, cart((rice, limit)))).status_code == 201
 
 
 # --- stock ------------------------------------------------------------------

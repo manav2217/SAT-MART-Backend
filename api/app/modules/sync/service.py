@@ -108,6 +108,7 @@ async def ingest_items(
         )
         for item in items
     ]
+    await ingest.refuse_mass_repricing(session, scope, incoming)
     result = await ingest.upsert_items(session, scope, run.id, incoming)
     run.items_upserted += result.upserted
     run.items_created += result.created

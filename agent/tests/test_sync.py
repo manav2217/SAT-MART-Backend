@@ -729,5 +729,22 @@ class ApiClient(unittest.TestCase):
         self.assertNotIn("sm_agent_secret", str(e.exception))
 
 
+
+class ApiAddress(unittest.TestCase):
+    def test_https_is_allowed(self):
+        self.assertEqual(sync.check_api_url("https://api.example.in"), "https://api.example.in")
+
+    def test_plain_http_only_on_this_computer(self):
+        self.assertEqual(sync.check_api_url("http://localhost:8000"), "http://localhost:8000")
+        self.assertEqual(sync.check_api_url("http://127.0.0.1:8000"), "http://127.0.0.1:8000")
+        for url in ("http://api.example.in", "http://192.168.1.5:8000", "ftp://x", "api.example.in"):
+            with self.assertRaises(SystemExit):
+                sync.check_api_url(url)
+
+    def test_the_key_is_never_sent_over_plain_http(self):
+        with self.assertRaises(SystemExit):
+            sync.api_from_config({"api_url": "http://api.example.in", "api_key": "sm_agent_x"})
+
+
 if __name__ == "__main__":
     unittest.main()

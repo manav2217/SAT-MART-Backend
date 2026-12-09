@@ -13,6 +13,7 @@ from sqlalchemy import ColumnElement, and_, func, or_, select, text
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.modules.orders import state
 from app.modules.orders.models import (
     Fulfillment,
     Order,
@@ -20,6 +21,7 @@ from app.modules.orders.models import (
     OrderEvent,
     OrderItem,
     OrderStatus,
+    PaymentMethod,
     PaymentStatus,
 )
 from app.modules.tenancy.context import StoreScope
@@ -27,13 +29,16 @@ from app.modules.tenancy.context import StoreScope
 FIRST_ORDER_NUMBER = 1001
 
 
-async def lock_idempotency_key(
-    session: AsyncSession, *, user_id: UUID, store_id: UUID, key: str
-) -> None:
-    """Makes two requests with the same key run one after the other."""
+async def lock_customer(session: AsyncSession, *, user_id: UUID, store_id: UUID) -> None:
+    """Makes one customer's orders at one store be placed one after the other.
+
+    Held until the transaction ends. A retry with the same Idempotency-Key then
+    finds the first order, and the limits below count every earlier order:
+    parallel requests with different keys cannot all slip under them.
+    """
     await session.execute(
         text("SELECT pg_advisory_xact_lock(hashtextextended(:value, 0))"),
-        {"value": f"order:{user_id}:{store_id}:{key}"},
+        {"value": f"order:{user_id}:{store_id}"},
     )
 
 
@@ -55,6 +60,21 @@ async def count_recent(session: AsyncSession, *, user_id: UUID, store_id: UUID, 
             Order.user_id == user_id,
             Order.store_id == store_id,
             Order.created_at > func.now() - since,
+        )
+    )
+    return count or 0
+
+
+async def count_open_cash(session: AsyncSession, *, user_id: UUID, store_id: UUID) -> int:
+    """Cash orders of this customer at this store that still hold stock."""
+    count = await session.scalar(
+        select(func.count())
+        .select_from(Order)
+        .where(
+            Order.user_id == user_id,
+            Order.store_id == store_id,
+            Order.payment_method == PaymentMethod.COD,
+            Order.status.in_(state.OPEN),
         )
     )
     return count or 0

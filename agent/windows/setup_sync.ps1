@@ -4,7 +4,8 @@
 #   1. Checks Python 3.10+ is installed.
 #   2. Creates a private Python environment in agent\.venv and installs
 #      requests + pyodbc (needed to read Turnover Center's SQL Server).
-#   3. Checks config.json exists (copy config.toc.example.json and fill it in).
+#   3. Checks config.json exists (copy config.toc.example.json and fill it in)
+#      and lets only this Windows user (and administrators) read it.
 #   4. Runs one dry run (reads Turnover Center, uploads nothing).
 #   5. Registers a Windows scheduled task "SAT MART Sync" that runs every
 #      5 minutes, even when nobody is logged in, and writes logs\sync.log.
@@ -41,6 +42,11 @@ Write-Host "3/5 Checking config.json..."
 if (-not (Test-Path "config.json")) {
   throw "config.json is missing. Copy config.toc.example.json to config.json and fill in the API address, the agent key and the SQL Server password."
 }
+
+# config.json holds the agent key and the SQL Server password: only this
+# Windows user, SYSTEM and administrators may read it.
+& icacls "config.json" /inheritance:r /grant:r "${env:USERNAME}:(M)" "SYSTEM:(F)" "*S-1-5-32-544:(F)" | Out-Null
+if ($LASTEXITCODE -ne 0) { throw "Could not restrict who can read config.json." }
 
 Write-Host "4/5 Test run (reads Turnover Center, uploads nothing)..."
 & $venvPy sync.py --dry-run

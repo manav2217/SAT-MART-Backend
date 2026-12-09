@@ -7,6 +7,7 @@ failure; the push service being unreachable is.
 
 import logging
 from collections.abc import Sequence
+from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import UUID
@@ -26,6 +27,10 @@ logger = logging.getLogger(__name__)
 
 MAX_ATTEMPTS = 6
 ADMIN_ROLES = (Role.OWNER, Role.MANAGER, Role.STAFF)
+
+
+# (devices, message, is for the dashboard)
+Job = tuple[list[str], Message, bool]
 
 
 def _wait_before(attempt: int) -> timedelta:
@@ -58,7 +63,7 @@ async def _staff_tokens(session: AsyncSession, order: Order, roles: Sequence[Rol
     return list(rows)
 
 
-async def _jobs(session: AsyncSession, event: OutboxEvent) -> list[tuple[list[str], Message, bool]]:
+async def _jobs(session: AsyncSession, event: OutboxEvent) -> list[Job]:
     """(devices, message, is for the dashboard) for each audience of the event."""
     payload: dict[str, Any] = event.payload
     order = await session.get(Order, UUID(str(payload["order_id"])))
@@ -94,6 +99,25 @@ async def _jobs(session: AsyncSession, event: OutboxEvent) -> list[tuple[list[st
     return jobs
 
 
+# How long a claimed event is left alone by other senders. If the instance
+# sending it stops (Cloud Run may freeze work done after a response), the event
+# is due again after this and the scheduled job picks it up.
+CLAIM_FOR = timedelta(minutes=5)
+
+
+@dataclass(frozen=True)
+class _Claimed:
+    event_id: UUID
+    jobs: list[Job]
+
+
+@dataclass
+class _Outcome:
+    sent: int = 0
+    dead: list[str] = field(default_factory=lambda: list[str]())
+    error: PushError | None = None
+
+
 async def deliver_pending(
     session: AsyncSession,
     sender: PushSender | None,
@@ -102,8 +126,18 @@ async def deliver_pending(
     limit: int = 100,
     now: datetime | None = None,
 ) -> dict[str, int]:
-    """Sends what is due. Returns counts for the log."""
+    """Sends what is due. Returns counts for the log.
+
+    In three steps, so that no database connection or row lock is held while
+    the push service is called (it can take seconds per call):
+
+    1. claim the due events and work out who gets what, then commit;
+    2. send, with no transaction open;
+    3. record what happened, then commit.
+    """
     now = now or datetime.now(UTC)
+    counts = {"events": 0, "sent": 0, "removed_devices": 0, "retry": 0, "gave_up": 0}
+
     events = await session.scalars(
         select(OutboxEvent)
         .where(OutboxEvent.done_at.is_(None), OutboxEvent.next_attempt_at <= now)
@@ -111,41 +145,58 @@ async def deliver_pending(
         .limit(limit)
         .with_for_update(skip_locked=True)
     )
-    counts = {"events": 0, "sent": 0, "removed_devices": 0, "retry": 0, "gave_up": 0}
-
+    claimed: list[_Claimed] = []
     for event in events:
         counts["events"] += 1
         if sender is None:
             event.done_at = now
             event.last_error = "push is not set up"
             continue
+        claimed.append(_Claimed(event.id, await _jobs(session, event)))
+        event.next_attempt_at = now + CLAIM_FOR
+    await session.commit()
+    if sender is None or not claimed:
+        return counts
+
+    outcomes: list[tuple[_Claimed, _Outcome]] = []
+    for claim in claimed:
+        outcome = _Outcome()
         try:
-            dead: list[str] = []
-            for tokens, message, for_dashboard in await _jobs(session, event):
+            for tokens, message, for_dashboard in claim.jobs:
                 link = dashboard_url if for_dashboard else None
                 for result in await sender.send(tokens, message, link=link):
                     if result.ok:
-                        counts["sent"] += 1
+                        outcome.sent += 1
                     elif result.dead:
-                        dead.append(result.token)
+                        outcome.dead.append(result.token)
                     else:
                         logger.warning("push to one device failed: %s", result.error)
-            if dead:
-                await session.execute(delete(DeviceToken).where(DeviceToken.token.in_(dead)))
-                counts["removed_devices"] += len(dead)
+        except PushError as exc:
+            outcome.error = exc
+        outcomes.append((claim, outcome))
+
+    for claim, outcome in outcomes:
+        counts["sent"] += outcome.sent
+        if outcome.dead:
+            await session.execute(delete(DeviceToken).where(DeviceToken.token.in_(outcome.dead)))
+            counts["removed_devices"] += len(outcome.dead)
+        event = await session.get(OutboxEvent, claim.event_id, with_for_update=True)
+        if event is None or event.done_at is not None:
+            continue
+        if outcome.error is None:
             event.done_at = now
             event.last_error = None
-        except PushError as exc:
-            event.attempts += 1
-            event.last_error = str(exc)[:300]
-            if event.attempts >= MAX_ATTEMPTS:
-                event.done_at = now
-                counts["gave_up"] += 1
-                logger.error("gave up on notification %s: %s", event.id, exc)
-            else:
-                event.next_attempt_at = now + _wait_before(event.attempts)
-                counts["retry"] += 1
-    await session.flush()
+            continue
+        event.attempts += 1
+        event.last_error = str(outcome.error)[:300]
+        if event.attempts >= MAX_ATTEMPTS:
+            event.done_at = now
+            counts["gave_up"] += 1
+            logger.error("gave up on notification %s: %s", event.id, outcome.error)
+        else:
+            event.next_attempt_at = now + _wait_before(event.attempts)
+            counts["retry"] += 1
+    await session.commit()
     return counts
 
 

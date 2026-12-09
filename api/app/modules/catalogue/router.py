@@ -7,7 +7,7 @@ browse. `/admin/stores/{store_id}/...` is for staff and needs a role.
 from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, Query, Response
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.db import get_session
@@ -36,6 +36,16 @@ from app.modules.tenancy.context import PublicStore, StoreContext, get_public_st
 from app.modules.tenancy.permissions import Permission
 
 router = APIRouter(tags=["catalogue"])
+
+# What shoppers browse is the same for everyone, so caches in front of the API
+# (a CDN, the browser) may keep it this long. Stock and prices then show up to
+# that much late; placing an order always checks them afresh.
+PUBLIC_MAX_AGE = 30
+
+
+def cache_briefly(response: Response) -> None:
+    response.headers["Cache-Control"] = f"public, max-age={PUBLIC_MAX_AGE}"
+
 
 Session = Annotated[AsyncSession, Depends(get_session, scope="function")]
 Media = Annotated[MediaStorage, Depends(get_media_storage)]
@@ -156,13 +166,13 @@ def _next_cursor(rows: list[Item], limit: int, sort: ItemSort = ItemSort.NAME) -
 # --- customer app -----------------------------------------------------------
 
 
-@router.get("/stores/{store_id}/categories")
+@router.get("/stores/{store_id}/categories", dependencies=[Depends(cache_briefly)])
 async def list_categories(shop: Shop, session: Session, media: Media) -> list[CategoryOut]:
     rows = await repository.list_categories(session, shop, only_active=True)
     return [_category_out(category, media) for category in rows]
 
 
-@router.get("/stores/{store_id}/items")
+@router.get("/stores/{store_id}/items", dependencies=[Depends(cache_briefly)])
 async def list_items(
     shop: Shop,
     session: Session,
@@ -195,7 +205,7 @@ async def list_items(
 
 
 # Declared before /items/{item_id}, which would otherwise take "count" for an id.
-@router.get("/stores/{store_id}/items/count")
+@router.get("/stores/{store_id}/items/count", dependencies=[Depends(cache_briefly)])
 async def count_items(
     shop: Shop,
     session: Session,
@@ -208,7 +218,7 @@ async def count_items(
     return ItemCount(count=await repository.count_items(session, shop, filters))
 
 
-@router.get("/stores/{store_id}/items/{item_id}")
+@router.get("/stores/{store_id}/items/{item_id}", dependencies=[Depends(cache_briefly)])
 async def read_item(shop: Shop, item_id: UUID, session: Session, media: Media) -> ItemOut:
     item = await repository.get_item(session, shop, item_id, only_visible=True)
     if item is None:
@@ -216,7 +226,7 @@ async def read_item(shop: Shop, item_id: UUID, session: Session, media: Media) -
     return _item_out(item, media)
 
 
-@router.get("/stores/{store_id}/banners")
+@router.get("/stores/{store_id}/banners", dependencies=[Depends(cache_briefly)])
 async def list_banners(shop: Shop, session: Session, media: Media) -> list[BannerOut]:
     rows = await repository.list_banners(session, shop, only_active=True)
     return [

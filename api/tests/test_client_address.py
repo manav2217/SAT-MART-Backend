@@ -44,6 +44,7 @@ async def test_api_docs_are_not_published_in_production(environment: str, status
         auth_jwks_url="https://ref.supabase.co/auth/v1/.well-known/jwks.json",
         auth_issuer="https://ref.supabase.co/auth/v1",
         tasks_token="t" * 44,
+        fingerprint_secret="f" * 44,
     )
     app = create_app(settings)
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as client:

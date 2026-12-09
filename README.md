@@ -163,8 +163,10 @@ and frees its stock. Money that arrives for a cancelled order does not bring
 it back; the order's `payment_status` becomes `refund_pending` for staff to
 refund.
 
-**Scheduled jobs.** A scheduler (Cloud Scheduler in production) calls these
-with the `TASKS_TOKEN` as a bearer token:
+**Scheduled jobs.** A scheduler calls these. In production it is Cloud
+Scheduler, signing each call with a Google ID token for its service account
+(`TASKS_SERVICE_ACCOUNT`, `TASKS_AUDIENCE`); elsewhere the `TASKS_TOKEN` is
+sent as a bearer token:
 
 | Path | How often | What it does |
 |---|---|---|
@@ -312,7 +314,7 @@ running outside Docker, put them in `api/.env` (ignored by git).
 | Variable | Required | Default | Meaning |
 |---|---|---|---|
 | `DATABASE_URL` | yes | | SQLAlchemy URL, `postgresql+asyncpg://user:password@host:port/dbname`. Local: `postgresql+asyncpg://satmart:satmart@localhost:5433/satmart`. Production: Supabase's "Session pooler" connection string with the scheme changed to `postgresql+asyncpg://`, stored as a secret on the host |
-| `ENVIRONMENT` | on Cloud Run | `local` | `local`, `test` or `production`. On Cloud Run anything but `production` is refused, and `production` refuses to start without safe login settings: `AUTH_ISSUER`, `AUTH_JWKS_URL` or a non-development `AUTH_JWT_SECRET` of 32+ characters, and a `TASKS_TOKEN` of 32+ characters |
+| `ENVIRONMENT` | on Cloud Run | `local` | `local`, `test` or `production`. On Cloud Run anything but `production` is refused, and `production` refuses to start without safe login settings: `AUTH_ISSUER`, `AUTH_JWKS_URL` or a non-development `AUTH_JWT_SECRET` of 32+ characters, the scheduler's `TASKS_SERVICE_ACCOUNT` and `TASKS_AUDIENCE` (or a `TASKS_TOKEN` of 32+ characters), and a `FINGERPRINT_SECRET` of 32+ characters |
 | `LOG_LEVEL` | no | `INFO` | |
 | `APP_VERSION` | no | `dev` | Set by the deploy pipeline |
 | `DB_POOL_SIZE` | no | `5` | Database connections kept open per API instance |
@@ -334,7 +336,10 @@ running outside Docker, put them in `api/.env` (ignored by git).
 | `DASHBOARD_URL` | no | | Opened when a staff member clicks a browser notification; also the start of staff invite links |
 | `CORS_ORIGINS` | for the web dashboard | | Addresses of the web pages that may call the API from a browser, comma-separated, e.g. `https://dashboard.example.in`. Exact addresses only; `*` is refused. Phone apps do not need it |
 | `TRUSTED_PROXY_HOPS` | on Cloud Run | `0` | How many proxies in front of the API append the caller's address to `X-Forwarded-For`; the address is read that many entries from the right. Cloud Run: `1`. `0` uses the connection's own address |
-| `TASKS_TOKEN` | in production | | Lets the scheduler call `/internal/tasks/…`. Without it those endpoints answer 404. Store as a secret |
+| `TASKS_SERVICE_ACCOUNT` | in production | | Email of the service account Cloud Scheduler signs its calls as. With `TASKS_AUDIENCE`, only Google ID tokens for that account may call `/internal/tasks/…` |
+| `TASKS_AUDIENCE` | with the above | | The API's own `https://` address, which the scheduler's tokens are made for |
+| `TASKS_TOKEN` | if no OIDC | | A shared bearer token for `/internal/tasks/…`, for development or a scheduler without OIDC. With neither, those endpoints answer 404. Store as a secret |
+| `FINGERPRINT_SECRET` | in production | | Key for the one-way fingerprints of callers' addresses that limit anonymous error reports. 32+ characters. Store as a secret |
 
 ## Hosting
 

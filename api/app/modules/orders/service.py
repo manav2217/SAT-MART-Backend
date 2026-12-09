@@ -37,6 +37,11 @@ from app.modules.tenancy.context import StoreScope
 # Stops scripted order spam: this many orders per customer per store in the window.
 MAX_RECENT_ORDERS = 5
 RECENT_WINDOW = timedelta(minutes=10)
+# Cash orders hold stock until staff finish or cancel them, with no time limit,
+# so a few accounts could otherwise make the whole shop "out of stock".
+MAX_OPEN_CASH_ORDERS = 3
+# The most of one item one order may take, in its unit (pieces, kg, litres).
+MAX_LINE_QTY = Decimal(50)
 
 
 def _refuse(code: str, title: str, detail: str | None = None, **extra: object) -> AppError:
@@ -81,9 +86,7 @@ async def place_order(
     online_payments_available: bool,
 ) -> Placed:
     request_hash = _request_hash(data)
-    await repository.lock_idempotency_key(
-        session, user_id=user.id, store_id=shop.store_id, key=idempotency_key
-    )
+    await repository.lock_customer(session, user_id=user.id, store_id=shop.store_id)
     existing = await repository.find_by_idempotency_key(
         session, user_id=user.id, store_id=shop.store_id, key=idempotency_key
     )
@@ -105,6 +108,17 @@ async def place_order(
             "order.too_many",
             "Too many orders in a short time",
             "Please wait a few minutes and try again.",
+        )
+    if data.payment_method is PaymentMethod.COD and (
+        await repository.count_open_cash(session, user_id=user.id, store_id=shop.store_id)
+        >= MAX_OPEN_CASH_ORDERS
+    ):
+        raise _refuse(
+            "order.too_many_open",
+            "You already have several orders in progress",
+            f"Wait for one to be completed or cancel one first (at most "
+            f"{MAX_OPEN_CASH_ORDERS} cash orders at a time).",
+            max_open=MAX_OPEN_CASH_ORDERS,
         )
 
     rules = await store_rules.get_rules(session, shop)
@@ -241,6 +255,13 @@ def _check_line(item: Item | None, item_id: UUID, qty: Decimal) -> None:
             "order.item_unavailable",
             "An item in your cart is no longer available",
             item_id=str(item_id),
+        )
+    if qty > MAX_LINE_QTY:
+        raise _refuse(
+            "order.qty_limit",
+            f"At most {_qty_text(MAX_LINE_QTY)} of {item.name} per order",
+            item_id=str(item_id),
+            max_qty=_qty_text(MAX_LINE_QTY),
         )
     if item.available <= 0:
         raise _refuse("order.out_of_stock", f"{item.name} is out of stock", item_id=str(item_id))

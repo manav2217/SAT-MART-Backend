@@ -73,6 +73,13 @@ class Item(TimestampMixin, Base):
         Index("ix_items_store_id_name_id", "store_id", "name", "id"),
         Index("ix_items_store_id_category_id", "store_id", "category_id"),
         Index("ix_items_store_id_barcode", "store_id", "barcode"),
+        # Search by part of the name (ILIKE '%...%'). pg_trgm; see its migration.
+        Index(
+            "ix_items_name_trgm",
+            "name",
+            postgresql_using="gin",
+            postgresql_ops={"name": "gin_trgm_ops"},
+        ),
     )
 
     id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid7)

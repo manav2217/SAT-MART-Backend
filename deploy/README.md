@@ -37,6 +37,9 @@ gcloud config set project "$PROJECT"
 PROJECT_NUMBER=$(gcloud projects describe "$PROJECT" --format='value(projectNumber)')
 RUNTIME_SA=satmart-api@$PROJECT.iam.gserviceaccount.com
 DEPLOY_SA=satmart-deploy@$PROJECT.iam.gserviceaccount.com
+SCHEDULER_SA=satmart-scheduler@$PROJECT.iam.gserviceaccount.com
+# Cloud Run's address for the service, known before it exists.
+API_URL=https://satmart-api-$PROJECT_NUMBER.$REGION.run.app
 IMAGE=$REGION-docker.pkg.dev/$PROJECT/satmart/api:first
 ```
 
@@ -53,6 +56,9 @@ gcloud artifacts repositories create satmart --repository-format=docker --locati
 gcloud iam service-accounts create satmart-api --display-name="SAT MART API"
 # GitHub Actions deploys as this account.
 gcloud iam service-accounts create satmart-deploy --display-name="SAT MART deploys"
+# Cloud Scheduler signs its calls to /internal/tasks/... as this account. It
+# needs no roles: the API checks Google's signature and this account's email.
+gcloud iam service-accounts create satmart-scheduler --display-name="SAT MART scheduler"
 
 for role in roles/run.developer roles/artifactregistry.writer; do
   gcloud projects add-iam-policy-binding "$PROJECT" --member="serviceAccount:$DEPLOY_SA" \
@@ -92,10 +98,11 @@ gcloud secrets add-iam-policy-binding satmart-fcm-service-account \
   --member="serviceAccount:$RUNTIME_SA" --role=roles/secretmanager.secretAccessor
 gcloud secrets versions add satmart-fcm-service-account --data-file=PATH/TO/firebase-service-account.json
 
-gcloud secrets create satmart-tasks-token --replication-policy=automatic
-gcloud secrets add-iam-policy-binding satmart-tasks-token \
+# Key for the one-way fingerprints that limit anonymous error reports.
+gcloud secrets create satmart-fingerprint-secret --replication-policy=automatic
+gcloud secrets add-iam-policy-binding satmart-fingerprint-secret \
   --member="serviceAccount:$RUNTIME_SA" --role=roles/secretmanager.secretAccessor
-openssl rand -base64 32 | tr -d '\n' | gcloud secrets versions add satmart-tasks-token --data-file=-
+openssl rand -base64 32 | tr -d '\n' | gcloud secrets versions add satmart-fingerprint-secret --data-file=-
 ```
 
 **Database logins.** There are two, and the API never gets the powerful one:
@@ -134,18 +141,22 @@ ENV_VARS="^;^ENVIRONMENT=production;MEDIA_BACKEND=supabase;MEDIA_BUCKET=images\
 ;AUTH_JWKS_URL=https://$SUPABASE_REF.supabase.co/auth/v1/.well-known/jwks.json\
 ;AUTH_ISSUER=https://$SUPABASE_REF.supabase.co/auth/v1\
 ;RAZORPAY_KEY_ID=$RAZORPAY_KEY_ID;CORS_ORIGINS=$DASHBOARD;DASHBOARD_URL=$DASHBOARD\
-;DB_POOL_SIZE=5;DB_MAX_OVERFLOW=0;TRUSTED_PROXY_HOPS=1"
+;DB_POOL_SIZE=5;DB_MAX_OVERFLOW=0;TRUSTED_PROXY_HOPS=1\
+;TASKS_SERVICE_ACCOUNT=$SCHEDULER_SA;TASKS_AUDIENCE=$API_URL"
 
 SECRETS="DATABASE_URL=satmart-database-url:latest\
 ,SUPABASE_SERVICE_KEY=satmart-supabase-service-key:latest\
 ,RAZORPAY_KEY_SECRET=satmart-razorpay-key-secret:latest\
 ,RAZORPAY_WEBHOOK_SECRET=satmart-razorpay-webhook-secret:latest\
 ,FCM_SERVICE_ACCOUNT=satmart-fcm-service-account:latest\
-,TASKS_TOKEN=satmart-tasks-token:latest"
+,FINGERPRINT_SECRET=satmart-fingerprint-secret:latest"
 
 # The same, with the API's own database login instead of the owner's.
 API_SECRETS="${SECRETS/satmart-database-url:latest/satmart-database-url-api:latest}"
 ```
+
+`TASKS_SERVICE_ACCOUNT` and `TASKS_AUDIENCE` let only Cloud Scheduler, signing
+as `satmart-scheduler`, call `/internal/tasks/...` (see step 6).
 
 `TRUSTED_PROXY_HOPS=1` makes the API take each caller's address from the entry
 Google's front end adds to `X-Forwarded-For`, which callers cannot forge.
@@ -189,7 +200,8 @@ gcloud run deploy satmart-api --image="$IMAGE" --region="$REGION" \
   --cpu=1 --memory=512Mi --concurrency=40 --min-instances=0 --max-instances=3 \
   --set-env-vars="$ENV_VARS" --set-secrets="$API_SECRETS"
 
-API_URL=$(gcloud run services describe satmart-api --region="$REGION" --format='value(status.url)')
+# Must match API_URL from step 1 (the scheduler's tokens are made for it).
+gcloud run services describe satmart-api --region="$REGION" --format='value(status.url)'
 curl -fsS "$API_URL/readyz"
 ```
 
@@ -212,16 +224,20 @@ schedule() {  # name, cron (India time), path
   gcloud scheduler jobs create http "satmart-$1" --location="$REGION" \
     --schedule="$2" --time-zone=Asia/Kolkata --uri="$API_URL/internal/tasks/$3" \
     --http-method=POST --attempt-deadline=60s \
-    --headers="Authorization=Bearer $(gcloud secrets versions access latest --secret=satmart-tasks-token)"
+    --oidc-service-account-email="$SCHEDULER_SA" --oidc-token-audience="$API_URL"
 }
 schedule expire-orders "*/5 * * * *" expire-orders
 schedule deliver-notifications "* * * * *" deliver-notifications
 schedule cleanup "30 3 * * *" cleanup
 ```
 
-The token is stored in each scheduler job's settings, visible to anyone who can
-view the project's scheduler. If it leaks, add a new version of
-`satmart-tasks-token`, redeploy, and recreate these three jobs.
+Each call carries an ID token Google signs for `satmart-scheduler`, valid for
+an hour. There is no shared secret in the jobs' settings to leak.
+
+A project set up with the older `TASKS_TOKEN`: create `satmart-scheduler` and
+`satmart-fingerprint-secret` as above, change the service's and jobs'
+variables and secrets to the ones in step 4 (removing `TASKS_TOKEN`), recreate
+the three jobs with the commands above, then delete `satmart-tasks-token`.
 
 ### 7. Let GitHub Actions deploy
 
@@ -285,6 +301,23 @@ Supabase is now only the sign-in provider. In its dashboard:
 - **Database:** use a project with nothing else in it. All of SAT MART's data
   is in the `app` schema; a table someone adds to `public` could be read with
   the anon key built into the apps, depending on its row-level security.
+
+### 10. Rate limiting in front of the API
+
+The API limits orders per customer and error reports per address itself, but
+the public catalogue and sign-in-only routes have no request limit. Before the
+app is announced widely, put one in front:
+
+- **Cloudflare** (simplest if the domain is already there): proxy a custom
+  domain such as `api.example.in` to the Cloud Run address and add a rate
+  limiting rule, e.g. 300 requests per minute per IP on `/v1/*`. Then set
+  `TRUSTED_PROXY_HOPS=2`, because Cloudflare adds its own `X-Forwarded-For` hop.
+- **Google Cloud Armor**: needs a global external load balancer with a
+  serverless network endpoint group for `satmart-api` (a monthly cost), then a
+  security policy with a `rate-based-ban` rule. Also `TRUSTED_PROXY_HOPS=2`.
+
+Either way, point the apps' `API_URL` at the new address and add it to
+`TASKS_AUDIENCE` only if the scheduler is moved to it too.
 
 ## Running an operator command
 

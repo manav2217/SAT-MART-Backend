@@ -68,8 +68,16 @@ class Settings(BaseSettings):
     # X-Forwarded-For. Cloud Run: 1 (Google's front end). 0: use the socket address.
     trusted_proxy_hops: int = Field(default=0, ge=0, le=3)
 
-    # Lets a scheduler call /internal/tasks/... . Unset: those endpoints do not exist.
+    # Who may call /internal/tasks/... (app/modules/tasks/auth.py). Production:
+    # Cloud Scheduler's OIDC tokens, for this service account and audience (the
+    # API's address). Otherwise a shared token. Neither: those endpoints do not exist.
+    tasks_service_account: str | None = None
+    tasks_audience: str | None = None
     tasks_token: SecretStr | None = None
+
+    # Key for the one-way fingerprints of callers' addresses that limit error
+    # reports. Its own secret, so no other key can be learned from them.
+    fingerprint_secret: SecretStr | None = None
 
     @property
     def cors_origin_list(self) -> list[str]:
@@ -116,12 +124,27 @@ class Settings(BaseSettings):
                 raise ValueError(
                     f"AUTH_JWT_SECRET must be at least {MIN_SECRET_LENGTH} characters."
                 )
+        oidc = bool(self.tasks_service_account and self.tasks_audience)
         token = self.tasks_token.get_secret_value() if self.tasks_token else ""
-        if len(token) < MIN_SECRET_LENGTH:
+        if not oidc and len(token) < MIN_SECRET_LENGTH:
             raise ValueError(
-                "ENVIRONMENT=production needs a TASKS_TOKEN of at least "
+                "ENVIRONMENT=production needs TASKS_SERVICE_ACCOUNT and TASKS_AUDIENCE, "
+                f"or a TASKS_TOKEN of at least {MIN_SECRET_LENGTH} characters."
+            )
+        fingerprint = self.fingerprint_secret.get_secret_value() if self.fingerprint_secret else ""
+        if len(fingerprint) < MIN_SECRET_LENGTH:
+            raise ValueError(
+                "ENVIRONMENT=production needs a FINGERPRINT_SECRET of at least "
                 f"{MIN_SECRET_LENGTH} characters."
             )
+        return self
+
+    @model_validator(mode="after")
+    def _scheduler_oidc_is_complete(self) -> Self:
+        if bool(self.tasks_service_account) != bool(self.tasks_audience):
+            raise ValueError("Set both TASKS_SERVICE_ACCOUNT and TASKS_AUDIENCE, or neither.")
+        if self.tasks_audience and not self.tasks_audience.startswith("https://"):
+            raise ValueError("TASKS_AUDIENCE must be the API's https:// address.")
         return self
 
     @model_validator(mode="after")

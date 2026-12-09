@@ -639,3 +639,51 @@ async def test_staff_see_their_own_stores_run_history(
     assert [(run["status"], run["items_upserted"]) for run in history.json()] == [("ok", 1)]
     assert (await api.get(f"{mine.admin}/sync-runs", headers=as_user("rider"))).status_code == 403
     assert (await api.get(f"{mine.admin}/sync-runs")).status_code == 401
+
+
+# --- mass repricing (B16) ---------------------------------------------------
+
+
+async def test_a_batch_that_reprices_most_items_wildly_is_refused(
+    api: AsyncClient, db_session: AsyncSession
+) -> None:
+    """A wrong column mapping or a leaked key must not reprice the whole shop."""
+    shop = await make_shop(db_session, "sat-mart")
+    agent = await agent_for(api, db_session, shop)
+    everything = stock(100)
+    await agent.sync(*everything)
+    run_id = await agent.start()
+
+    cheap = [item | {"price_paise": 100} for item in everything]
+    refused = await api.post(
+        f"/v1/agent/sync-runs/{run_id}/items", json={"items": cheap}, headers=agent.headers
+    )
+
+    assert refused.status_code == 409
+    assert refused.json()["code"] == "sync.mass_repricing"
+    assert (refused.json()["repriced"], refused.json()["known"]) == (100, 100)
+    prices = {item.price_paise for item in (await items_of(db_session, shop)).values()}
+    assert prices == {1000}
+
+
+async def test_ordinary_price_changes_go_through(
+    api: AsyncClient, db_session: AsyncSession
+) -> None:
+    shop = await make_shop(db_session, "sat-mart")
+    agent = await agent_for(api, db_session, shop)
+    everything = stock(100)
+    await agent.sync(*everything)
+
+    # Every price up 18% (a GST change), or a few prices halved: both believable.
+    await agent.sync(*[item | {"price_paise": 1180} for item in everything])
+    few = [item | {"price_paise": 400} if n < 20 else item for n, item in enumerate(everything)]
+    await agent.sync(*few)
+    # New items have no old price to compare with.
+    await agent.sync(
+        *stock(100),
+        *[{"external_id": f"N{n}", "name": f"New {n}", "price_paise": 99} for n in range(100)],
+    )
+
+    items = await items_of(db_session, shop)
+    assert items["S0"].price_paise == 1000
+    assert items["N0"].price_paise == 99

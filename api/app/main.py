@@ -14,7 +14,11 @@ from app.core.db import get_engine
 from app.core.db_roles import refuse_powerful_login
 from app.core.errors import register_error_handlers
 from app.core.logging import configure_logging
-from app.core.middleware import REQUEST_ID_HEADER, RequestContextMiddleware
+from app.core.middleware import (
+    REQUEST_ID_HEADER,
+    BodySizeLimitMiddleware,
+    RequestContextMiddleware,
+)
 from app.modules.addresses.router import router as addresses_router
 from app.modules.catalogue.router import router as catalogue_router
 from app.modules.diagnostics.router import router as diagnostics_router
@@ -58,6 +62,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         redoc_url="/redoc" if public_docs else None,
         openapi_url="/openapi.json" if public_docs else None,
     )
+    app.add_middleware(BodySizeLimitMiddleware)
     app.add_middleware(RequestContextMiddleware)
     if settings.cors_origin_list:
         # Added last so it wraps everything: error replies carry the headers too.

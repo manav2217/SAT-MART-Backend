@@ -451,10 +451,21 @@ def api_items(rows: list[dict]) -> list[dict]:
     return out
 
 
+def check_api_url(url: str) -> str:
+    """The agent key travels with every call, so only https is allowed (plain
+    http on this computer is fine for trying the agent against a local API)."""
+    from urllib.parse import urlsplit
+    parts = urlsplit(url)
+    local = parts.hostname in ("localhost", "127.0.0.1", "::1")
+    if parts.scheme == "https" or (parts.scheme == "http" and local):
+        return url
+    raise SystemExit(f'config.json: "api_url" must start with https:// (got {parts.scheme or "no"} scheme).')
+
+
 def api_from_config(cfg: dict) -> Api:
     if not cfg.get("api_url") or not cfg.get("api_key"):
         raise SystemExit('config.json needs "api_url" and "api_key".')
-    return Api(cfg["api_url"], cfg["api_key"])
+    return Api(check_api_url(cfg["api_url"]), cfg["api_key"])
 
 
 def print_dry_run(rows: list[dict], csv_out: str | None = None) -> None:

@@ -14,6 +14,7 @@ GOOD = {
     "auth_jwks_url": "https://ref.supabase.co/auth/v1/.well-known/jwks.json",
     "auth_issuer": "https://ref.supabase.co/auth/v1",
     "tasks_token": "t" * 44,
+    "fingerprint_secret": "f" * 44,
 }
 
 
@@ -24,7 +25,16 @@ def settings(**changes: Any) -> Settings:
 
 @pytest.fixture(autouse=True)
 def not_on_cloud_run(monkeypatch: pytest.MonkeyPatch) -> None:
-    for name in ("K_SERVICE", "CLOUD_RUN_JOB", "AUTH_JWT_SECRET", "AUTH_JWKS_URL", "TASKS_TOKEN"):
+    for name in (
+        "K_SERVICE",
+        "CLOUD_RUN_JOB",
+        "AUTH_JWT_SECRET",
+        "AUTH_JWKS_URL",
+        "TASKS_TOKEN",
+        "TASKS_SERVICE_ACCOUNT",
+        "TASKS_AUDIENCE",
+        "FINGERPRINT_SECRET",
+    ):
         monkeypatch.delenv(name, raising=False)
 
 
@@ -32,6 +42,13 @@ def test_a_complete_production_setup_is_accepted() -> None:
     assert settings().environment == "production"
     strong = "s" * 40
     assert settings(auth_jwks_url=None, auth_jwt_secret=strong).auth_jwt_secret is not None
+    # The scheduler may sign in with Google OIDC instead of a shared token.
+    oidc = settings(
+        tasks_token=None,
+        tasks_service_account="scheduler@p.iam.gserviceaccount.com",
+        tasks_audience="https://api.example.in",
+    )
+    assert oidc.tasks_token is None
 
 
 @pytest.mark.parametrize(
@@ -43,6 +60,14 @@ def test_a_complete_production_setup_is_accepted() -> None:
         ({"auth_jwks_url": None, "auth_jwt_secret": "short"}, "at least 32"),
         ({"tasks_token": None}, "TASKS_TOKEN"),
         ({"tasks_token": "short"}, "TASKS_TOKEN"),
+        ({"fingerprint_secret": None}, "FINGERPRINT_SECRET"),
+        ({"fingerprint_secret": "t" * 44, "tasks_token": None}, "TASKS_SERVICE_ACCOUNT"),
+        ({"fingerprint_secret": "short"}, "FINGERPRINT_SECRET"),
+        ({"tasks_service_account": "s@p.iam.gserviceaccount.com"}, "both"),
+        (
+            {"tasks_service_account": "s@p.iam.gserviceaccount.com", "tasks_audience": "x"},
+            "https://",
+        ),
     ],
 )
 def test_unsafe_production_login_settings_are_refused(

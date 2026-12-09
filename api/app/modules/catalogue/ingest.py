@@ -19,6 +19,7 @@ from sqlalchemy import Boolean, and_, func, literal_column, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.errors import AppError
 from app.core.ids import uuid7
 from app.modules.catalogue.models import Category, Item, ItemSource
 from app.modules.tenancy.context import StoreScope
@@ -102,6 +103,52 @@ async def upsert_items(
     ).returning(literal_column("(xmax = 0)", Boolean).label("inserted"))
     inserted = (await session.execute(statement)).scalars().all()
     return UpsertResult(upserted=len(rows), created=sum(1 for flag in inserted if flag))
+
+
+# A batch that moves the price of more than MAX_REPRICED_SHARE of its known,
+# priced items (and more than MIN_REPRICED of them) by more than MAX_PRICE_JUMP
+# either way is refused: most likely a wrong column mapping, a bug, or someone
+# using a leaked agent key. Real price changes (GST, a supplier's rise) are far
+# smaller or touch fewer items, and go through.
+MAX_PRICE_JUMP = Decimal("0.5")
+MAX_REPRICED_SHARE = 0.5
+MIN_REPRICED = 25
+
+
+async def refuse_mass_repricing(
+    session: AsyncSession, scope: StoreScope, incoming: list[IncomingItem]
+) -> None:
+    new_prices = {
+        item.external_id: item.fields["price_paise"]
+        for item in incoming
+        if item.fields.get("price_paise") is not None
+    }
+    if len(new_prices) <= MIN_REPRICED:
+        return
+    rows = await session.execute(
+        select(Item.external_id, Item.price_paise).where(
+            Item.store_id == scope.store_id,
+            Item.source == ItemSource.SYNC,
+            Item.external_id.in_(list(new_prices)),
+            Item.price_paise > 0,
+        )
+    )
+    known = {code: price for code, price in rows if code is not None}
+    jumped = [
+        code
+        for code, old in known.items()
+        if abs(Decimal(new_prices[code]) - old) > old * MAX_PRICE_JUMP
+    ]
+    if len(jumped) > MIN_REPRICED and len(jumped) > len(known) * MAX_REPRICED_SHARE:
+        raise AppError(
+            409,
+            "sync.mass_repricing",
+            "Refused: this batch changes most prices by more than half",
+            f"{len(jumped)} of {len(known)} items would change price by over "
+            f"{int(MAX_PRICE_JUMP * 100)}%. Check the price column mapping in the agent's "
+            "config.json; if the prices are right, change them in the dashboard first.",
+            extra={"repriced": len(jumped), "known": len(known)},
+        )
 
 
 @dataclass(frozen=True)
