@@ -6,6 +6,7 @@ from uuid import UUID
 
 import httpx
 
+from app.core.config import get_settings
 from app.core.db import get_engine, get_sessionmaker
 from app.core.errors import AppError
 from app.modules.legacy_import import importer as legacy_import
@@ -73,11 +74,17 @@ async def _expire_orders(_: argparse.Namespace) -> int:
     return 0
 
 
+def _old_bucket() -> str | None:
+    """The old images' bucket, in the same Supabase project as the new one."""
+    root = get_settings().supabase_url
+    return f"{root.rstrip('/')}/storage/v1/object/public/product-images/" if root else None
+
+
 async def _import_legacy(args: argparse.Namespace) -> int:
     storage = None if args.dry_run or args.skip_images else get_media_storage()
     try:
         async with (
-            httpx.AsyncClient(timeout=30, follow_redirects=True) as client,
+            httpx.AsyncClient(timeout=30, follow_redirects=False) as client,
             get_sessionmaker()() as session,
         ):
 
@@ -92,6 +99,7 @@ async def _import_legacy(args: argparse.Namespace) -> int:
                     auth_schema=args.auth_schema,
                     fetch=None if args.skip_images else fetch,
                     storage=storage,
+                    image_url_prefix=args.image_url_prefix or _old_bucket(),
                 )
             except legacy_import.ImportRefused as exc:
                 await session.rollback()
@@ -149,6 +157,11 @@ def main() -> int:
         help="Do everything, check it, then roll back. Images are downloaded but not saved.",
     )
     legacy.add_argument("--skip-images", action="store_true", help="Do not copy images")
+    legacy.add_argument(
+        "--image-url-prefix",
+        help="Download only images under this address. Default: the product-images "
+        "bucket of SUPABASE_URL",
+    )
 
     args = parser.parse_args()
     handlers = {

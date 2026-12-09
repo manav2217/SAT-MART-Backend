@@ -222,7 +222,13 @@ def test_the_backend_is_chosen_by_settings() -> None:
 
 
 def test_production_refuses_to_keep_images_on_local_disk() -> None:
-    values = {"database_url": "postgresql+asyncpg://u:p@localhost/db", "environment": "production"}
+    values = {
+        "database_url": "postgresql+asyncpg://u:p@localhost/db",
+        "environment": "production",
+        "auth_jwks_url": "https://ref.supabase.co/auth/v1/.well-known/jwks.json",
+        "auth_issuer": "https://ref.supabase.co/auth/v1",
+        "tasks_token": "t" * 44,
+    }
 
     with pytest.raises(ValueError, match="MEDIA_BACKEND=local"):
         Settings.model_validate(values)

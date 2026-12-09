@@ -46,7 +46,7 @@ class PublicStore:
 
 
 async def get_public_store(
-    store_id: UUID, session: Annotated[AsyncSession, Depends(get_session)]
+    store_id: UUID, session: Annotated[AsyncSession, Depends(get_session, scope="function")]
 ) -> PublicStore:
     store = await repository.get_active_store(session, store_id=store_id)
     if store is None:
@@ -66,7 +66,7 @@ class StoreContext:
 async def get_store_context(
     store_id: UUID,
     user: CurrentUser,
-    session: Annotated[AsyncSession, Depends(get_session)],
+    session: Annotated[AsyncSession, Depends(get_session, scope="function")],
 ) -> StoreContext:
     membership = await repository.get_active_membership(session, store_id=store_id, user_id=user.id)
     if membership is None:

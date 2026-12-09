@@ -21,7 +21,7 @@ from app.modules.tenancy import repository as tenancy_repository
 logger = logging.getLogger(__name__)
 router = APIRouter(tags=["payments"])
 
-Session = Annotated[AsyncSession, Depends(get_session)]
+Session = Annotated[AsyncSession, Depends(get_session, scope="function")]
 Gateway = Annotated[PaymentGateway | None, Depends(get_payment_gateway)]
 
 MAX_WEBHOOK_BYTES = 256 * 1024

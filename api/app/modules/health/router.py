@@ -28,7 +28,7 @@ async def healthz() -> Health:
 
 @router.get("/readyz")
 async def readyz(
-    response: Response, session: Annotated[AsyncSession, Depends(get_session)]
+    response: Response, session: Annotated[AsyncSession, Depends(get_session, scope="function")]
 ) -> Health:
     """The process can reach the database."""
     try:

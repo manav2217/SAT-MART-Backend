@@ -20,7 +20,7 @@ from app.modules.tenancy.permissions import Permission
 
 router = APIRouter(tags=["notifications"])
 
-Session = Annotated[AsyncSession, Depends(get_session)]
+Session = Annotated[AsyncSession, Depends(get_session, scope="function")]
 MAX_DEVICES_PER_USER = 20
 
 # --- devices ----------------------------------------------------------------

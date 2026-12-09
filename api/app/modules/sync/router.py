@@ -31,7 +31,7 @@ from app.modules.tenancy.permissions import Permission
 
 router = APIRouter(tags=["sync"])
 
-Session = Annotated[AsyncSession, Depends(get_session)]
+Session = Annotated[AsyncSession, Depends(get_session, scope="function")]
 
 # --- sync agent -------------------------------------------------------------
 

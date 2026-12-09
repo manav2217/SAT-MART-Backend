@@ -69,7 +69,7 @@ class Stats(BaseModel):
 @router.get("/admin/stores/{store_id}/stats")
 async def read_stats(
     context: Annotated[StoreContext, Depends(require(Permission.STATS_READ))],
-    session: Annotated[AsyncSession, Depends(get_session)],
+    session: Annotated[AsyncSession, Depends(get_session, scope="function")],
     low_stock_at: Annotated[
         Decimal, Query(ge=0, le=1000, description="An item at or below this is low on stock")
     ] = Decimal(5),

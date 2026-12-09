@@ -122,7 +122,7 @@ ENV_VARS="^;^ENVIRONMENT=production;MEDIA_BACKEND=supabase;MEDIA_BUCKET=images\
 ;AUTH_JWKS_URL=https://$SUPABASE_REF.supabase.co/auth/v1/.well-known/jwks.json\
 ;AUTH_ISSUER=https://$SUPABASE_REF.supabase.co/auth/v1\
 ;RAZORPAY_KEY_ID=$RAZORPAY_KEY_ID;CORS_ORIGINS=$DASHBOARD;DASHBOARD_URL=$DASHBOARD\
-;DB_POOL_SIZE=5;DB_MAX_OVERFLOW=0"
+;DB_POOL_SIZE=5;DB_MAX_OVERFLOW=0;TRUSTED_PROXY_HOPS=1"
 
 SECRETS="DATABASE_URL=satmart-database-url:latest\
 ,SUPABASE_SERVICE_KEY=satmart-supabase-service-key:latest\
@@ -131,6 +131,9 @@ SECRETS="DATABASE_URL=satmart-database-url:latest\
 ,FCM_SERVICE_ACCOUNT=satmart-fcm-service-account:latest\
 ,TASKS_TOKEN=satmart-tasks-token:latest"
 ```
+
+`TRUSTED_PROXY_HOPS=1` makes the API take each caller's address from the entry
+Google's front end adds to `X-Forwarded-For`, which callers cannot forge.
 
 `DB_POOL_SIZE=5`, `DB_MAX_OVERFLOW=0` and at most 3 instances keep the API
 under 15 database connections, inside the Supabase pooler's limit on small plans.

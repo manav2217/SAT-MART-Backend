@@ -26,7 +26,7 @@ from app.modules.tenancy.permissions import Permission
 
 router = APIRouter(prefix="/admin/stores/{store_id}", tags=["orders (staff)"])
 
-Session = Annotated[AsyncSession, Depends(get_session)]
+Session = Annotated[AsyncSession, Depends(get_session, scope="function")]
 Reader = Annotated[StoreContext, Depends(require(Permission.ORDERS_READ))]
 Manager = Annotated[StoreContext, Depends(require(Permission.ORDERS_MANAGE))]
 Refunder = Annotated[StoreContext, Depends(require(Permission.ORDERS_REFUND))]

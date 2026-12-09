@@ -312,14 +312,14 @@ running outside Docker, put them in `api/.env` (ignored by git).
 | Variable | Required | Default | Meaning |
 |---|---|---|---|
 | `DATABASE_URL` | yes | | SQLAlchemy URL, `postgresql+asyncpg://user:password@host:port/dbname`. Local: `postgresql+asyncpg://satmart:satmart@localhost:5433/satmart`. Production: Supabase's "Session pooler" connection string with the scheme changed to `postgresql+asyncpg://`, stored as a secret on the host |
-| `ENVIRONMENT` | no | `local` | `local`, `test` or `production` |
+| `ENVIRONMENT` | on Cloud Run | `local` | `local`, `test` or `production`. On Cloud Run anything but `production` is refused, and `production` refuses to start without safe login settings: `AUTH_ISSUER`, `AUTH_JWKS_URL` or a non-development `AUTH_JWT_SECRET` of 32+ characters, and a `TASKS_TOKEN` of 32+ characters |
 | `LOG_LEVEL` | no | `INFO` | |
 | `APP_VERSION` | no | `dev` | Set by the deploy pipeline |
 | `DB_POOL_SIZE` | no | `5` | Database connections kept open per API instance |
 | `DB_MAX_OVERFLOW` | no | `10` | Extra connections per instance under load. Keep instances × (pool + overflow) below the database pooler's limit |
 | `AUTH_JWKS_URL` | one of these two | | Where the identity provider publishes its public keys. Supabase: `https://<project-ref>.supabase.co/auth/v1/.well-known/jwks.json` |
 | `AUTH_JWT_SECRET` | one of these two | | For a provider that signs tokens with a shared secret instead. Store as a secret |
-| `AUTH_ISSUER` | recommended | | Expected token issuer. Supabase: `https://<project-ref>.supabase.co/auth/v1` |
+| `AUTH_ISSUER` | in production | | Expected token issuer. Supabase: `https://<project-ref>.supabase.co/auth/v1` |
 | `AUTH_AUDIENCE` | no | `authenticated` | Expected token audience |
 | `MEDIA_BACKEND` | in production | `local` | Where uploaded images go. `local`: a folder, served at `/media`, for development only and refused when `ENVIRONMENT=production`. `supabase`: a public Supabase Storage bucket |
 | `MEDIA_LOCAL_DIR` | no | `.media` | Folder for `local` |
@@ -333,6 +333,7 @@ running outside Docker, put them in `api/.env` (ignored by git).
 | `FCM_SERVICE_ACCOUNT` | for push notifications | | The Firebase service account's JSON, as text. Without it nothing is pushed; the dashboard's notification list still works. Store as a secret |
 | `DASHBOARD_URL` | no | | Opened when a staff member clicks a browser notification |
 | `CORS_ORIGINS` | for the web dashboard | | Addresses of the web pages that may call the API from a browser, comma-separated, e.g. `https://dashboard.example.in`. Exact addresses only; `*` is refused. Phone apps do not need it |
+| `TRUSTED_PROXY_HOPS` | on Cloud Run | `0` | How many proxies in front of the API append the caller's address to `X-Forwarded-For`; the address is read that many entries from the right. Cloud Run: `1`. `0` uses the connection's own address |
 | `TASKS_TOKEN` | in production | | Lets the scheduler call `/internal/tasks/…`. Without it those endpoints answer 404. Store as a secret |
 
 ## Hosting

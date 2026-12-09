@@ -42,7 +42,7 @@ def _invalid_key() -> AppError:
 
 async def get_agent_context(
     credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(_bearer)],
-    session: Annotated[AsyncSession, Depends(get_session)],
+    session: Annotated[AsyncSession, Depends(get_session, scope="function")],
 ) -> AgentContext:
     if credentials is None:
         raise _invalid_key()

@@ -112,9 +112,14 @@ class ImportReport:
     images_found: int = 0
     images_copied: int = 0
     image_failures: list[str] = field(default_factory=list[str])
+    # Old owner, staff and delivery profiles that become members of the store.
+    # Read this list in the dry run: anyone who should no longer have access
+    # must be changed in the old dashboard first.
+    staff: list[str] = field(default_factory=list[str])
 
     def lines(self) -> list[str]:
         out = [f"{name:<28}{count:>8}" for name, count in self.imported.items()]
+        out += [f"member: {person}" for person in self.staff]
         out += [
             f"skipped: {reason:<19}{count:>8}" for reason, count in self.skipped.items() if count
         ]
@@ -132,15 +137,23 @@ async def import_legacy(
     auth_schema: str = "auth",
     fetch: Fetch | None = None,
     storage: MediaStorage | None = None,
+    image_url_prefix: str | None = None,
 ) -> ImportReport:
     """Imports everything into the store. Without `fetch`, images are not copied.
 
     With `fetch` but no `storage` (a dry run), images are downloaded and checked
-    but not saved.
+    but not saved. Only images whose address starts with `image_url_prefix`
+    (the old bucket, e.g. https://REF.supabase.co/storage/v1/object/public/product-images/)
+    are downloaded: the addresses come from the database, and the import runs
+    inside the cloud, where an arbitrary address could reach internal services.
     """
     for name in (source_schema, auth_schema):
         if not _IDENTIFIER.match(name):
             raise ImportRefused([f"Not a schema name: {name!r}"])
+    if fetch is not None and not _is_bucket_prefix(image_url_prefix):
+        raise ImportRefused(
+            ["Images: give the old bucket's https address, ending in '/', as the image prefix."]
+        )
     store = await tenancy_repository.get_active_store(session, store_id=store_id)
     if store is None:
         raise ImportRefused(["No active store with that id."])
@@ -152,7 +165,7 @@ async def import_legacy(
     await run.prepare()
     await run.check_target_is_empty()
     await run.check_data_fits()
-    await run.copy_images(report, fetch, storage)
+    await run.copy_images(report, fetch, storage, image_url_prefix or "")
     await run.write(report)
     await run.verify(report)
     return report
@@ -280,7 +293,7 @@ class _Run:
     # --- images ----------------------------------------------------------------
 
     async def copy_images(
-        self, report: ImportReport, fetch: Fetch | None, storage: MediaStorage | None
+        self, report: ImportReport, fetch: Fetch | None, storage: MediaStorage | None, prefix: str
     ) -> None:
         urls = list(
             await self.session.scalars(
@@ -300,8 +313,8 @@ class _Run:
         if fetch is None:
             return
         for url in urls:
-            if not url.startswith(("https://", "http://")):
-                report.image_failures.append(f"{url}: not a web address")
+            if not url.startswith(prefix) or ".." in url[len(prefix) :]:
+                report.image_failures.append(f"{url}: not in the old image bucket, not downloaded")
                 continue
             try:
                 data = await fetch(url)
@@ -343,6 +356,15 @@ class _Run:
             "UPDATE m_user m SET new_id = u.id FROM {app}.users u WHERE u.auth_subject = m.subject"
         )
 
+        people = await self.session.execute(
+            text(
+                """
+                SELECT role, coalesce(full_name, email, phone, '(no name)'), subject
+                FROM m_user WHERE role IN ('owner', 'staff', 'delivery') ORDER BY role, 2
+                """
+            )
+        )
+        report.staff = [f"{role:<9}{name}  ({subject})" for role, name, subject in people.all()]
         imported["staff memberships"] = await self.run(
             """
             INSERT INTO {app}.memberships
@@ -641,6 +663,10 @@ class _Run:
                 problems.append(f"{name}: old system has {old}, new system has {new}")
         if problems:
             raise ImportRefused(problems)
+
+
+def _is_bucket_prefix(prefix: str | None) -> bool:
+    return prefix is not None and prefix.startswith("https://") and prefix.endswith("/")
 
 
 async def http_fetch(client: httpx.AsyncClient, url: str) -> bytes:

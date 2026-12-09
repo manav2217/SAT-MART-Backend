@@ -38,7 +38,7 @@ def require_scheduler(
 
 @router.post("/expire-orders", dependencies=[Depends(require_scheduler)])
 async def expire_orders(
-    session: Annotated[AsyncSession, Depends(get_session)],
+    session: Annotated[AsyncSession, Depends(get_session, scope="function")],
 ) -> dict[str, int]:
     """Cancels online orders that were not paid in time. Run every few minutes."""
     return {"expired": await order_service.expire_unpaid_orders(session)}
@@ -46,7 +46,7 @@ async def expire_orders(
 
 @router.post("/deliver-notifications", dependencies=[Depends(require_scheduler)])
 async def deliver_notifications(
-    session: Annotated[AsyncSession, Depends(get_session)],
+    session: Annotated[AsyncSession, Depends(get_session, scope="function")],
     sender: Annotated[PushSender | None, Depends(get_push_sender)],
     settings: Annotated[Settings, Depends(get_settings)],
 ) -> dict[str, int]:
@@ -55,7 +55,9 @@ async def deliver_notifications(
 
 
 @router.post("/cleanup", dependencies=[Depends(require_scheduler)])
-async def cleanup(session: Annotated[AsyncSession, Depends(get_session)]) -> dict[str, int]:
+async def cleanup(
+    session: Annotated[AsyncSession, Depends(get_session, scope="function")],
+) -> dict[str, int]:
     """Deletes what is no longer needed. Run once a day."""
     return {
         "app_errors": await diagnostics.delete_old(session),

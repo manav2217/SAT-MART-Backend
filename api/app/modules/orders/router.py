@@ -20,7 +20,7 @@ from app.modules.tenancy.context import PublicStore, get_public_store
 
 router = APIRouter(tags=["orders"])
 
-Session = Annotated[AsyncSession, Depends(get_session)]
+Session = Annotated[AsyncSession, Depends(get_session, scope="function")]
 _KEY = re.compile(r"^[A-Za-z0-9._:-]{8,64}$")
 
 

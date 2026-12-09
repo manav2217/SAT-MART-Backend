@@ -65,7 +65,12 @@ def get_sessionmaker() -> async_sessionmaker[AsyncSession]:
 
 
 async def get_session() -> AsyncIterator[AsyncSession]:
-    """One session per request. Commits on success, rolls back on error."""
+    """One session per request. Commits on success, rolls back on error.
+
+    Always declare it as `Depends(get_session, scope="function")`: the commit
+    then runs before the response is sent, so a failed commit answers 500
+    instead of a success for changes that were never saved.
+    """
     async with get_sessionmaker()() as session:
         try:
             yield session

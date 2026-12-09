@@ -28,8 +28,9 @@ async def deliver_now(sender: PushSender) -> None:
 
 
 async def deliver_soon() -> AsyncIterator[None]:
-    """Route dependency. Put it in the route's `dependencies=[...]` so that it is
-    set up before the database session and therefore finishes after the commit."""
+    """Route dependency, in the route's `dependencies=[...]`. It is request-scoped
+    and the session is function-scoped, so this runs after the commit (and after
+    the response); it does not run at all when the request failed."""
     yield
     sender = get_push_sender()
     if sender is None:

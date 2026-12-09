@@ -19,7 +19,7 @@ from app.modules.tenancy.permissions import Permission, Role
 
 router = APIRouter(tags=["tenancy"])
 
-Session = Annotated[AsyncSession, Depends(get_session)]
+Session = Annotated[AsyncSession, Depends(get_session, scope="function")]
 
 
 class MyMembership(BaseModel):

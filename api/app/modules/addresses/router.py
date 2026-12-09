@@ -15,7 +15,7 @@ from app.modules.identity.deps import CurrentUser
 
 router = APIRouter(tags=["addresses"])
 
-Session = Annotated[AsyncSession, Depends(get_session)]
+Session = Annotated[AsyncSession, Depends(get_session, scope="function")]
 MAX_ADDRESSES = 20
 
 Text200 = Annotated[str, Field(min_length=1, max_length=200)]

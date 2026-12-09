@@ -37,7 +37,7 @@ from app.modules.tenancy.permissions import Permission
 
 router = APIRouter(tags=["catalogue"])
 
-Session = Annotated[AsyncSession, Depends(get_session)]
+Session = Annotated[AsyncSession, Depends(get_session, scope="function")]
 Media = Annotated[MediaStorage, Depends(get_media_storage)]
 Shop = Annotated[PublicStore, Depends(get_public_store)]
 Reader = Annotated[StoreContext, Depends(require(Permission.CATALOGUE_READ))]

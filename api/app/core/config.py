@@ -1,10 +1,16 @@
 """Application settings. Every value comes from an environment variable."""
 
+import os
 from functools import lru_cache
 from typing import Literal, Self
 
-from pydantic import SecretStr, model_validator
+from pydantic import Field, SecretStr, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+# The shared secret docker-compose and the dev-token scripts use. Public, so
+# production refuses it.
+DEV_JWT_SECRET = "local-development-secret-not-used-anywhere-else"  # noqa: S105
+MIN_SECRET_LENGTH = 32
 
 
 class Settings(BaseSettings):
@@ -58,6 +64,10 @@ class Settings(BaseSettings):
     # not need this. Unset: only pages served from the API's own address.
     cors_origins: str = ""
 
+    # How many proxies in front of the API append the caller's address to
+    # X-Forwarded-For. Cloud Run: 1 (Google's front end). 0: use the socket address.
+    trusted_proxy_hops: int = Field(default=0, ge=0, le=3)
+
     # Lets a scheduler call /internal/tasks/... . Unset: those endpoints do not exist.
     tasks_token: SecretStr | None = None
 
@@ -76,6 +86,42 @@ class Settings(BaseSettings):
                 raise ValueError(
                     f"CORS_ORIGINS: {origin!r} must be a full address such as https://example.in."
                 )
+        return self
+
+    @model_validator(mode="after")
+    def _cloud_run_is_production(self) -> Self:
+        # Cloud Run sets these itself. A forgotten ENVIRONMENT there would skip
+        # every production check below.
+        if (os.environ.get("K_SERVICE") or os.environ.get("CLOUD_RUN_JOB")) and (
+            self.environment != "production"
+        ):
+            raise ValueError("Running on Cloud Run: set ENVIRONMENT=production.")
+        return self
+
+    @model_validator(mode="after")
+    def _production_login_is_safe(self) -> Self:
+        # Anyone holding the token-signing secret can sign in as anyone, owners
+        # included, so production refuses settings that make that easy.
+        if self.environment != "production":
+            return self
+        if not self.auth_issuer:
+            raise ValueError("ENVIRONMENT=production needs AUTH_ISSUER.")
+        if not self.auth_jwks_url:
+            if self.auth_jwt_secret is None:
+                raise ValueError("ENVIRONMENT=production needs AUTH_JWKS_URL or AUTH_JWT_SECRET.")
+            secret = self.auth_jwt_secret.get_secret_value()
+            if secret == DEV_JWT_SECRET:
+                raise ValueError("AUTH_JWT_SECRET is the public development secret.")
+            if len(secret) < MIN_SECRET_LENGTH:
+                raise ValueError(
+                    f"AUTH_JWT_SECRET must be at least {MIN_SECRET_LENGTH} characters."
+                )
+        token = self.tasks_token.get_secret_value() if self.tasks_token else ""
+        if len(token) < MIN_SECRET_LENGTH:
+            raise ValueError(
+                "ENVIRONMENT=production needs a TASKS_TOKEN of at least "
+                f"{MIN_SECRET_LENGTH} characters."
+            )
         return self
 
     @model_validator(mode="after")

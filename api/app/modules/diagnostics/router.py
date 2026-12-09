@@ -17,6 +17,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.client import client_address
 from app.core.config import Settings, get_settings
 from app.core.db import get_session
 from app.core.pagination import Page
@@ -32,7 +33,7 @@ from app.modules.tenancy.permissions import Permission
 
 router = APIRouter(tags=["diagnostics"])
 
-Session = Annotated[AsyncSession, Depends(get_session)]
+Session = Annotated[AsyncSession, Depends(get_session, scope="function")]
 _bearer = HTTPBearer(auto_error=False)
 
 WINDOW = timedelta(minutes=10)
@@ -83,7 +84,7 @@ async def _user_if_signed_in(
 
 def client_hash(request: Request, settings: Settings) -> str:
     """A fingerprint of the sender's address. The address itself is not kept."""
-    address = request.client.host if request.client else "unknown"
+    address = client_address(request, settings.trusted_proxy_hops)
     secret = settings.tasks_token.get_secret_value() if settings.tasks_token else "app-errors"
     return hmac.new(secret.encode(), address.encode(), hashlib.sha256).hexdigest()[:32]
 

@@ -39,6 +39,7 @@ DONE = UUID("40000000-0000-4000-8000-000000000001")
 UNPAID = UUID("40000000-0000-4000-8000-000000000002")
 CANCELLED = UUID("40000000-0000-4000-8000-000000000003")
 
+OLD_BUCKET = "https://old.test/storage/v1/object/public/product-images/"
 JPEG = b"\xff\xd8\xff" + b"jpeg" * 10
 PNG = b"\x89PNG\r\n\x1a\n" + b"png" * 10
 IMAGES = {
@@ -232,6 +233,7 @@ async def imported(
         source_schema="legacy",
         auth_schema="legacy_auth",
         fetch=fake_fetch,
+        image_url_prefix=OLD_BUCKET,
         storage=media,
     )
     db_session.expire_all()
@@ -476,6 +478,7 @@ async def test_dry_run_checks_images_without_saving(
         source_schema="legacy",
         auth_schema="legacy_auth",
         fetch=fake_fetch,
+        image_url_prefix=OLD_BUCKET,
         storage=None,
     )
     assert report.images_copied == 3
@@ -542,3 +545,64 @@ async def test_schema_names_are_checked(db_session: AsyncSession) -> None:
     created = await new_store(db_session)
     with pytest.raises(ImportRefused, match="Not a schema name"):
         await import_legacy(db_session, store_id=created.store_id, source_schema='x"; drop')
+
+
+async def test_only_images_in_the_old_bucket_are_downloaded(db_session: AsyncSession) -> None:
+    await build_old_system(db_session)
+    await db_session.execute(
+        text(
+            "UPDATE legacy.items SET image_url = 'http://169.254.169.254/computeMetadata/v1/' "
+            "WHERE name = 'Neem Soap'"
+        )
+    )
+    await db_session.execute(
+        text(
+            f"UPDATE legacy.items SET image_url = '{OLD_BUCKET}../private/x.jpg' "  # noqa: S608
+            "WHERE name = 'Masala Chips'"
+        )
+    )
+    asked: list[str] = []
+
+    async def recording_fetch(url: str) -> bytes:
+        asked.append(url)
+        return await fake_fetch(url)
+
+    created = await new_store(db_session)
+    report = await import_legacy(
+        db_session,
+        store_id=created.store_id,
+        source_schema="legacy",
+        auth_schema="legacy_auth",
+        fetch=recording_fetch,
+        image_url_prefix=OLD_BUCKET,
+    )
+    assert all(url.startswith(OLD_BUCKET) and ".." not in url for url in asked)
+    refused = [f for f in report.image_failures if "not in the old image bucket" in f]
+    assert len(refused) == 2
+
+
+async def test_images_need_the_old_bucket_address(db_session: AsyncSession) -> None:
+    await build_old_system(db_session)
+    created = await new_store(db_session)
+    for prefix in (None, "http://old.test/", "https://old.test/no-slash"):
+        with pytest.raises(ImportRefused, match="old bucket"):
+            await import_legacy(
+                db_session,
+                store_id=created.store_id,
+                source_schema="legacy",
+                auth_schema="legacy_auth",
+                fetch=fake_fetch,
+                image_url_prefix=prefix,
+            )
+
+
+async def test_the_report_names_everyone_who_becomes_staff(
+    imported: tuple[tenancy_service.CreatedTenant, ImportReport],
+) -> None:
+    _, report = imported
+    assert report.staff == [
+        f"delivery Rider  ({RIDER})",
+        f"owner    Shop Owner  ({OWNER})",
+        f"staff    Counter Staff  ({STAFF})",
+    ]
+    assert f"member: owner    Shop Owner  ({OWNER})" in report.lines()

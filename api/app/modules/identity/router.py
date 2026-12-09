@@ -36,7 +36,9 @@ async def read_me(user: CurrentUser) -> Me:
 
 @router.patch("/me")
 async def update_me(
-    user: CurrentUser, patch: MePatch, session: Annotated[AsyncSession, Depends(get_session)]
+    user: CurrentUser,
+    patch: MePatch,
+    session: Annotated[AsyncSession, Depends(get_session, scope="function")],
 ) -> Me:
     user.full_name = patch.full_name
     await session.flush()

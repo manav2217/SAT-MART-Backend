@@ -8,7 +8,7 @@ from fastapi import APIRouter, FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 
-from app.core.config import get_settings
+from app.core.config import Settings, get_settings
 from app.core.db import get_engine
 from app.core.errors import register_error_handlers
 from app.core.logging import configure_logging
@@ -36,11 +36,22 @@ async def lifespan(_: FastAPI) -> AsyncGenerator[None]:
     await get_engine().dispose()
 
 
-def create_app() -> FastAPI:
-    settings = get_settings()
+def create_app(settings: Settings | None = None) -> FastAPI:
+    settings = settings or get_settings()
     configure_logging(settings.log_level)
 
-    app = FastAPI(title="SAT MART API", version=settings.app_version, lifespan=lifespan)
+    # The interactive docs and the API description are for development; in
+    # production they would only map the API out for strangers. The web and
+    # mobile clients are generated from `create_app().openapi()`, not the URL.
+    public_docs = settings.environment != "production"
+    app = FastAPI(
+        title="SAT MART API",
+        version=settings.app_version,
+        lifespan=lifespan,
+        docs_url="/docs" if public_docs else None,
+        redoc_url="/redoc" if public_docs else None,
+        openapi_url="/openapi.json" if public_docs else None,
+    )
     app.add_middleware(RequestContextMiddleware)
     if settings.cors_origin_list:
         # Added last so it wraps everything: error replies carry the headers too.
