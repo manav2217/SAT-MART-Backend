@@ -1,0 +1,293 @@
+# 3. Features and how they work
+
+All addresses start with `/v1/` unless shown otherwise.
+
+- `/v1/stores/...` = public, anyone (no sign-in), e.g. browsing items.
+- `/v1/me/...` and `/v1/orders/...` = the signed-in customer.
+- `/v1/admin/stores/{store_id}/...` = staff of that store, checked by role.
+- `/v1/agent/...` = the sync agent on the shop PC.
+- `/internal/tasks/...` = Cloud Scheduler only.
+
+Full list with request and answer shapes: Swagger at `/docs` on a local API.
+
+## Feature list
+
+| # | Feature | Who uses it | Code folder |
+|---|---|---|---|
+| 1 | Sign-in and profile | Everyone | `identity` |
+| 2 | Businesses, stores, roles | Staff | `tenancy` |
+| 3 | Staff invitations and team | Owner | `tenancy/members.py` |
+| 4 | Store settings (open/closed, delivery, fees, payments) | Owner, manager | `tenancy` |
+| 5 | Catalogue: items, categories, banners | Customers read, staff edit | `catalogue` |
+| 6 | Image upload | Staff | `media` |
+| 7 | Catalogue sync from the billing software | Shop PC | `sync`, `catalogue/ingest.py` |
+| 8 | Customer addresses | Customer | `addresses` |
+| 9 | Placing orders | Customer | `orders` |
+| 10 | Online payment (Razorpay) | Customer | `payments` |
+| 11 | Order handling by staff | Staff | `orders/admin.py` |
+| 12 | Delivery screen | Delivery staff | `orders/admin.py` |
+| 13 | Notifications (dashboard bell + push) | Staff, customers | `notifications` |
+| 14 | Sales stats | Staff | `stats` |
+| 15 | App error reports | Apps send, owner reads | `diagnostics` |
+| 16 | Timed jobs | Cloud Scheduler | `tasks` |
+| 17 | Health checks | Monitoring | `health` |
+
+---
+
+## 1. Sign-in and profile
+
+- `GET /v1/me` – who am I. `PATCH /v1/me` – change my name.
+- The first time someone calls the API with a valid token, a row in `users`
+  is created for them. Phone and email are copied from the token each time.
+- Details: [page 5](05-authentication.md).
+
+## 2. Businesses, stores and roles
+
+- A **tenant** is a business. A business has one or more **stores**.
+- A **membership** links a user to a store with one role: `owner`,
+  `manager`, `staff` or `delivery`.
+- `GET /v1/me/memberships` – the stores I work at (the dashboard uses this for
+  the store switcher).
+- The first business, store and owner are made with the admin command
+  `create-tenant` (there is no sign-up screen for businesses).
+
+What each role can do:
+
+| Can... | Owner | Manager | Staff | Delivery |
+|---|---|---|---|---|
+| See store, see catalogue, delivery screen | ✅ | ✅ | ✅ | ✅ |
+| Edit catalogue, see and handle orders, see stats, see sync runs | ✅ | ✅ | ✅ | ❌ |
+| See team, change store settings, mark refund done | ✅ | ✅ | ❌ | ❌ |
+| Invite / remove people, change roles, make agent keys, read app errors | ✅ | ❌ | ❌ | ❌ |
+
+The only place these rules are written: `api/app/modules/tenancy/permissions.py`.
+
+## 3. Staff invitations and team
+
+1. The owner invites an email address with a role
+   (`POST /admin/stores/{id}/invitations`).
+2. The API makes a one-time **code** and shows it **once** (plus a link if
+   `DASHBOARD_URL` is set). **No email is sent** – the owner sends the code or
+   link to the person (WhatsApp, etc.).
+3. The person signs in to the dashboard with that same email. They see the
+   invitation (`GET /me/invitations`) and accept it with the code.
+4. They become a member with that role.
+
+Rules: invitations last 14 days; at most 50 waiting per store; the code is
+stored only as a hash. The owner can list, cancel, change roles and remove
+members.
+
+## 4. Store settings
+
+`GET/PATCH /admin/stores/{id}/settings`. Fields: phone, address, shop open or
+closed, delivery on/off, pickup on/off, cash on/off, online payment on/off,
+delivery fee, free delivery above amount, minimum order, delivery pincodes,
+payment window (5 to 120 minutes, default 15).
+
+Customers read the public part with `GET /v1/stores/{id}`.
+
+## 5. Catalogue
+
+**Customers** (public, no sign-in):
+- categories, items (search, filter by category, paging), one item, item count, banners.
+- These answers may be cached for **30 seconds**, so a price or stock change
+  can show up to 30 seconds late. Placing an order always uses fresh data.
+- Item name search uses a trigram index, so partial words work fast.
+
+**Staff:** create and edit categories, items and banners.
+
+**Important rule:** for items that come from the billing software, the fields
+`name, barcode, brand, unit, MRP, price, stock, GST` belong to the billing
+software. The dashboard **refuses** to change them (the next sync would
+overwrite the change anyway). Staff can still change image, description,
+category, featured, active.
+
+## 6. Image upload
+
+`POST /admin/stores/{id}/images` – up to 5 MB. The API checks it is a real
+image and uploads it to the Supabase Storage bucket `images` (public). The item
+or banner then stores the image path.
+
+## 7. Catalogue sync (shop PC → API)
+
+```mermaid
+sequenceDiagram
+  participant TOC as Turnover Center (billing)
+  participant Agent as Sync agent (shop PC)
+  participant API
+  Agent->>TOC: read items (read-only)
+  Agent->>API: start a sync run
+  loop batches of 500
+    Agent->>API: send items
+  end
+  Agent->>API: complete the run
+  API->>API: hide items not sent in this run
+```
+
+- Runs every 5 minutes (Windows Task Scheduler).
+- The agent proves itself with an **agent key** tied to one store.
+- Items are matched by their code from the billing software (`external_id`).
+- Items missing from a run are **hidden** (marked discontinued), never
+  deleted, because old orders point to them.
+
+**Safety limits** (in `catalogue/ingest.py`):
+- If more than **half** of the items are missing from a run, nothing is
+  hidden (probably a broken export, not a real change).
+- If a batch changes the price of more than **half** the items by more than
+  **50%**, the batch is refused with `sync.mass_repricing` (usually a wrong
+  price column in the agent's config).
+
+Staff see every run (time, counts, success or failure, message) in the
+dashboard's Sync screen.
+
+## 8. Customer addresses
+
+`/me/addresses` – list, add, edit, delete. Up to 20 per customer. One can be
+the default. An order copies the address into itself, so later edits do not
+change old orders.
+
+## 9. Placing an order
+
+1. The app sends `POST /v1/orders` with item ids and quantities, delivery or
+   pickup, cash or online, address, and an `Idempotency-Key` header.
+2. The app **never** sends prices. The API reads prices from the database and
+   works out the totals (in paise, whole numbers; no rounding errors).
+3. The API checks: shop open, delivery/pickup allowed, pincode allowed,
+   minimum order, enough stock, payment method allowed.
+4. Stock is **held**: the quantity is added to `items.reserved`. What a
+   customer can buy is `stock − reserved`. Items are locked in a fixed order,
+   so two orders at the same time cannot oversell.
+5. Each order gets a number per store, starting at **1001**.
+6. Cash order → status `placed`. Online order → `pending_payment` (see 10).
+
+**Same request twice** (bad network, double tap): the same `Idempotency-Key`
+gives back the first order, not a second one.
+
+**Anti-spam limits** (top of `orders/service.py`):
+- at most 5 orders per customer per store in 10 minutes;
+- at most 3 open cash orders per customer (cash orders hold stock with no time limit);
+- at most 50 of one item per line, at most 100 lines per order.
+
+**Order status flow** (`orders/state.py`):
+
+```
+pending_payment ─► placed ─► confirmed ─► packed ─┬─► out_for_delivery ─┐
+                                                  └─► ready_for_pickup ─┴─► completed
+```
+
+Any status before `completed` can go to `cancelled`. `completed` and
+`cancelled` are final. When an order finishes or is cancelled, its held stock
+is released. (A completed order is billed in the billing software, and the next
+sync lowers `stock`.)
+
+Every status change is saved in `order_events` (who, when, from, to).
+
+The customer can see their orders (`GET /v1/orders`) and cancel while allowed.
+
+## 10. Online payment (Razorpay)
+
+```mermaid
+sequenceDiagram
+  participant App
+  participant API
+  participant RZP as Razorpay
+  App->>API: POST /orders (online) → pending_payment
+  App->>API: POST /orders/{id}/payment
+  API->>RZP: create Razorpay order (amount from DB)
+  API-->>App: checkout details
+  App->>RZP: customer pays in Razorpay screen
+  par whichever comes first
+    App->>API: POST /orders/{id}/payment/verify (signed result)
+  and
+    RZP->>API: webhook payment.captured / order.paid
+  end
+  API->>API: mark paid → order becomes placed
+```
+
+- Payment is confirmed by **either** the app's verify call **or** Razorpay's
+  webhook, whichever comes first. Getting both, or one twice, is safe.
+- Signatures are checked with the key secret / webhook secret.
+- The API checks the paid **amount** matches the order. A mismatch is logged
+  as an error.
+- If not paid within the payment window (default 15 min), the timer job
+  cancels the order and frees the stock.
+- **Paid twice, or paid after the order was cancelled:** the API does not
+  refund by itself. It puts a notice in the dashboard. Staff refund in the
+  Razorpay dashboard, then press "Refund made" on the order
+  (`POST .../orders/{id}/refunded`, owner and manager only).
+
+## 11. Order handling by staff
+
+- List orders (filter by status), open one order.
+- Move status: `POST .../orders/{id}/status` (rules from section 9).
+- `POST .../orders/{id}/payment-received` – mark a cash order as paid.
+- `POST .../orders/{id}/refunded` – mark a refund as done.
+
+## 12. Delivery screen
+
+- `GET .../deliveries` – home-delivery orders that are packed, on the way, or
+  delivered in the last 24 hours.
+- `POST .../deliveries/{order_id}` with one action: `out_for_delivery`,
+  `delivered`, or `cash_received`. Safe to send twice.
+
+## 13. Notifications
+
+When an order changes, in the **same database transaction**, the API writes:
+- a **staff notice** (the bell in the dashboard reads these), and
+- an **outbox row** for push to the customer's phone.
+
+Because both are in the same transaction as the order change, a notification
+is never lost and never sent for a change that failed.
+
+Sending push:
+1. Right after the request finishes, the API tries to send at once.
+2. The timer job (every minute) sends anything still waiting, and retries
+   failures after 1, 2, 4, 8, 16 minutes. After 6 tries it gives up (logged as ERROR).
+
+Phones register with `PUT /v1/me/devices` (max 20 per user) and remove
+themselves with `POST /v1/me/devices/unregister`. The dashboard reads and
+marks notices with `.../notifications` and `.../notifications/read`.
+
+## 14. Sales stats
+
+`GET .../stats` – numbers for the dashboard home: sales of the last 7 days,
+orders in progress, top 5 items of the last 30 days. Cancelled and unpaid
+orders are not counted.
+
+## 15. App error reports
+
+- The customer app and dashboard send their errors to `POST /v1/app-errors`
+  (sign-in optional).
+- Limits: 30 reports per user and 60 per IP in 10 minutes. The IP is stored
+  only as a one-way fingerprint, not the real address.
+- Kept 30 days. Owners read them with `GET .../app-errors`. **The dashboard
+  has no screen for this yet.**
+
+## 16. Timed jobs
+
+| Address | When | What |
+|---|---|---|
+| `/internal/tasks/expire-orders` | every 5 min | Cancel unpaid online orders past their window, free stock |
+| `/internal/tasks/deliver-notifications` | every minute | Send waiting push, retry failed ones |
+| `/internal/tasks/cleanup` | daily 03:30 IST | Delete error reports older than 30 days and sent notifications older than 7 days |
+
+Without a valid scheduler token these answer **404**, as if they did not exist.
+
+## 17. Health checks
+
+`/healthz` (program alive) and `/readyz` (database reachable). See
+[page 1](01-deployment.md#health-checks).
+
+## Error answers
+
+Every error has the same shape:
+
+```json
+{"type": "about:blank", "title": "Not signed in", "status": 401,
+ "code": "auth.invalid_token", "detail": "Sign in and try again.",
+ "request_id": "..."}
+```
+
+`code` never changes, so the apps decide what message to show from it.
+Wrong input gives `422` with a list of the wrong fields. Requests bigger than
+1 MB are refused with `413` (image upload 5 MB, sync batch 4 MB).

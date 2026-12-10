@@ -40,3 +40,10 @@ def configure_logging(level: str) -> None:
     root.setLevel(level.upper())
     # The request middleware writes one line per request; uvicorn's would duplicate it.
     logging.getLogger("uvicorn.access").disabled = True
+    # uvicorn sets up its own plain-text handlers before it loads the app. Send
+    # its messages (startup, shutdown, its own errors) through the JSON handler
+    # instead: on Cloud Run, plain multi-line text becomes one entry per line.
+    for name in ("uvicorn", "uvicorn.error"):
+        uvicorn_logger = logging.getLogger(name)
+        uvicorn_logger.handlers = []
+        uvicorn_logger.propagate = True

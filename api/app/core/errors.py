@@ -8,6 +8,7 @@ Every error response looks like:
 `code` is stable and machine-readable; clients map it to their own wording.
 """
 
+import contextlib
 import logging
 from typing import Any
 
@@ -100,9 +101,28 @@ async def _handle_validation_error(_: Request, exc: Exception) -> Response:
     )
 
 
-async def _handle_unexpected_error(_: Request, exc: Exception) -> Response:
+_LOGGED = "_satmart_logged"
+
+
+def log_unexpected(exc: BaseException) -> None:
+    """Logs a crash with its trace, once, even if two layers see the same error."""
+    if getattr(exc, _LOGGED, False):
+        return
     logger.error("unhandled error", exc_info=exc)
+    # A few built-in errors refuse new attributes; they may then be logged twice.
+    with contextlib.suppress(AttributeError):
+        setattr(exc, _LOGGED, True)
+
+
+def server_error() -> JSONResponse:
     return problem(500, "server.error", "Something went wrong on our side")
+
+
+async def _handle_unexpected_error(_: Request, exc: Exception) -> Response:
+    # Normally RequestContextMiddleware answers crashes, while the request id is
+    # still known. This is the last resort for an error raised outside it.
+    log_unexpected(exc)
+    return server_error()
 
 
 def register_error_handlers(app: FastAPI) -> None:

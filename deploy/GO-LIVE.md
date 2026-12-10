@@ -7,8 +7,11 @@ page only makes sure nothing is skipped. Tick the boxes in your own copy.
 ## 1. Accounts and plans
 
 - [ ] A Supabase project used only for SAT MART, on a plan with daily backups
-      ([README step 11](README.md#11-backups)).
-- [ ] A Google Cloud project with billing.
+      ([README step 11](README.md#11-backups)). Region **Mumbai
+      (ap-south-1)**, next to the API; it cannot be changed later. **Enable
+      Data API** off: nothing uses it, all data goes through the API.
+- [ ] A Google Cloud project with billing, and a budget with email alerts
+      (Billing > Budgets & alerts). The Firebase project can be the same one.
 - [ ] A Razorpay account with live keys (test keys are enough until step 7).
 - [ ] A Firebase project for push notifications, with an Android and an iOS app.
 - [ ] A Cloudflare account for the dashboard (and, if you choose it, the rate
@@ -35,13 +38,14 @@ In the Supabase dashboard ([README step 9](README.md#9-supabase-sign-in-before-a
 
 Follow [README](README.md) steps 1 to 7, in one terminal session:
 
-- [ ] Accounts, secrets (including `satmart-fingerprint-secret`) and the
-      scheduler service account.
+- [ ] Accounts, the image repository's cleanup policy, secrets (including
+      `satmart-fingerprint-secret`) and the scheduler service account.
 - [ ] Migrations run; the API's own `satmart_api` login created and stored as
       `satmart-database-url-api`; the service deployed with it. (The API
       refuses to start as the schema's owner.)
 - [ ] `curl $API_URL/readyz` answers OK.
-- [ ] The three scheduled jobs created with OIDC sign-in.
+- [ ] The three scheduled jobs created with OIDC sign-in, and their calls
+      answered with 200 in the request log.
 - [ ] GitHub can deploy: Workload Identity provider created (or updated with
       the `update-oidc` command for an older setup), and the GitHub
       environment `production` has required reviewers and only `main`.

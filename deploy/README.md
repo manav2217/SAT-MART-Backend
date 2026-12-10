@@ -26,7 +26,19 @@ Razorpay, the dashboard, the apps, the shop), is listed in order in
 
 You need the Google Cloud CLI signed in as a project owner (`gcloud auth login`),
 the GitHub CLI (`gh auth login`), and a project with billing. Run the blocks in
-order, in one terminal, from the `backend` folder.
+order, in one terminal, from the `backend` folder. Later blocks use the names
+set in step 1: in a new terminal, run step 1 again first.
+
+- Installed with Homebrew, `gcloud` may not be on the path yet (`command not
+  found: gcloud`). Add it once:
+  `echo 'source /opt/homebrew/share/google-cloud-sdk/path.zsh.inc' >> ~/.zshrc && source ~/.zshrc`.
+- macOS Terminal runs zsh, which by default does not treat a pasted `#` as a
+  comment. Run `setopt interactivecomments` once in the terminal before
+  pasting the blocks below.
+- Billing is pay-as-you-go with no ceiling. Add a budget with email alerts
+  (Billing > Budgets & alerts, e.g. ₹500 a month). It only warns; it stops
+  nothing. With `--min-instances=0` and `--max-instances=3` below, one shop's
+  traffic normally stays within the free tiers.
 
 ### 1. Names
 
@@ -55,6 +67,17 @@ gcloud services enable run.googleapis.com artifactregistry.googleapis.com \
   iamcredentials.googleapis.com
 
 gcloud artifacts repositories create satmart --repository-format=docker --location="$REGION"
+
+# Every deploy adds an image. Keep the newest 10 and delete anything older than
+# 30 days, so storage does not grow without end.
+cat > /tmp/satmart-cleanup.json <<'EOF'
+[
+  {"name": "keep-recent", "action": {"type": "Keep"}, "mostRecentVersions": {"keepCount": 10}},
+  {"name": "delete-old", "action": {"type": "Delete"}, "condition": {"olderThan": "30d"}}
+]
+EOF
+gcloud artifacts repositories set-cleanup-policies satmart --location="$REGION" \
+  --policy=/tmp/satmart-cleanup.json --no-dry-run
 
 # The API and its jobs run as this account. It can read the secrets, nothing else.
 gcloud iam service-accounts create satmart-api --display-name="SAT MART API"
@@ -121,6 +144,19 @@ connection string, put the database password in it, and change
 `postgresql://` to `postgresql+asyncpg://`. Use the session pooler, not the
 transaction pooler (port 6543), which breaks the prepared statements the API
 uses, and not the direct address, which Cloud Run cannot reach (IPv6 only).
+The result looks like:
+
+```
+postgresql+asyncpg://postgres.<project ref>:<password>@aws-0-ap-south-1.pooler.supabase.com:5432/postgres
+```
+
+- Replace the password placeholder (`[YOUR-PASSWORD]` or
+  `[YOUR-DATABASE-PASSWORD]`), brackets included.
+- If the password contains any of `@ : / ? # % & [ ]`, percent-encode it first.
+- Left as `postgresql://`, the migration fails with
+  `ModuleNotFoundError: No module named 'psycopg'`: SQLAlchemy picks a driver
+  the image does not have. Add the corrected value with `add_secret` again (it
+  adds a new version) and re-run the migration; nothing needs recreating.
 
 The `satmart_api` role is created by the first migration run, without a
 password; step 5 gives it one and stores its address. In production the API
@@ -188,7 +224,7 @@ gcloud run jobs execute satmart-migrate --region="$REGION" --wait
 # and store its address. Nothing is printed.
 API_DB_PASSWORD=$(openssl rand -hex 32)
 printf "ALTER ROLE satmart_api WITH LOGIN PASSWORD '%s';\n" "$API_DB_PASSWORD" | pbcopy
-echo "Paste into Supabase > SQL Editor and run it, then press Enter."; read -r
+echo "Paste into Supabase > SQL Editor and RUN it. Press Enter only after it says Success."; read -r
 pbcopy </dev/null
 gcloud secrets create satmart-database-url-api --replication-policy=automatic
 gcloud secrets add-iam-policy-binding satmart-database-url-api \
@@ -216,6 +252,30 @@ delete that entry afterwards.
 `aws-0-ap-south-1.pooler.supabase.com`. If `/readyz` fails with a password
 error, check the user is `satmart_api.<project ref>`, not plain `satmart_api`.
 
+`status.url` may print Cloud Run's older address (`satmart-api-<hash>-el.a.run.app`).
+Both addresses reach the service; to see that `API_URL` is one of them:
+`gcloud run services describe satmart-api --region="$REGION" --format='value(metadata.annotations."run.googleapis.com/urls")'`.
+
+**If `/readyz` answers 503**, the API is up but cannot reach the database. The
+cause is in the log entry's `exception` field:
+
+```bash
+gcloud logging read 'resource.type="cloud_run_revision" AND resource.labels.service_name="satmart-api" AND jsonPayload.message="could not check the database login at startup"' \
+  --limit=1 --format='value(jsonPayload.exception)' | tail -4
+# The stored address, password hidden:
+gcloud secrets versions access latest --secret=satmart-database-url-api \
+  | sed -E 's#(://[^:]+:)[^@]*@#\1****@#'; echo
+```
+
+`tenant/user satmart_api.<project ref> not found` from the pooler means the
+role has no password: the `ALTER ROLE` was not run (or was run with something
+else on the clipboard). Check in the SQL Editor with
+`select rolname, rolcanlogin from pg_roles where rolname = 'satmart_api';`
+(`rolcanlogin` false means it was not run), repeat the password block above
+without the `secrets create` and `add-iam-policy-binding` lines, then restart
+the service so it reads the new version:
+`gcloud run services update satmart-api --region="$REGION" --update-labels=dbpass=2`.
+
 The jobs and the API share `RUNTIME_SA`, so that account can read both
 database secrets. For full separation, give the jobs their own service account
 with access to `satmart-database-url`, and the API's account access to
@@ -224,7 +284,8 @@ with access to `satmart-database-url`, and the API's account access to
 ### 6. Scheduled jobs
 
 ```bash
-schedule() {  # name, cron (India time), path
+# schedule NAME CRON PATH (cron in India time)
+schedule() {
   gcloud scheduler jobs create http "satmart-$1" --location="$REGION" \
     --schedule="$2" --time-zone=Asia/Kolkata --uri="$API_URL/internal/tasks/$3" \
     --http-method=POST --attempt-deadline=60s \
@@ -237,6 +298,18 @@ schedule cleanup "30 3 * * *" cleanup
 
 Each call carries an ID token Google signs for `satmart-scheduler`, valid for
 an hour. There is no shared secret in the jobs' settings to leak.
+
+Check that the API accepts them. Request logs take a minute to appear:
+
+```bash
+gcloud scheduler jobs run satmart-cleanup --location="$REGION"
+gcloud logging read 'resource.type="cloud_run_revision" AND resource.labels.service_name="satmart-api" AND httpRequest.requestUrl:"/internal/tasks/"' \
+  --limit=5 --format='table(timestamp,httpRequest.status,httpRequest.requestUrl)'
+gcloud scheduler jobs list --location="$REGION" --format='table(name.basename(),state,lastAttemptTime,status.code)'
+```
+
+The task calls should answer 200. In the list, an empty `status.code` with a
+`lastAttemptTime` is a success; `-1` means the job has not run yet.
 
 A project set up with the older `TASKS_TOKEN`: create `satmart-scheduler` and
 `satmart-fingerprint-secret` as above, change the service's and jobs'
@@ -281,8 +354,16 @@ limit its deployment branches to `main`. If the repository is public, also set
 Settings > Actions > General > "Require approval for all outside
 collaborators" for workflows from forks.
 
-Then run the Deploy workflow once by hand (Actions > Deploy > Run workflow) and
-check that it finishes green.
+Then run the Deploy workflow once by hand (Actions > Deploy > Run workflow, or
+`gh workflow run deploy.yml --repo "$GITHUB_REPO" --ref main`) and check that it
+finishes green, and that `curl "$API_URL/readyz"` shows the commit as `version`.
+
+A new `workloadIdentityUser` binding can take 5 to 7 minutes to apply. A run
+started sooner fails at "Build and push the image" with
+`Permission 'iam.serviceAccounts.getAccessToken' denied`. If
+`gcloud iam service-accounts get-iam-policy "$DEPLOY_SA"` lists the binding,
+wait and re-run the failed run (`gh run rerun <run id>`); nothing else needs
+changing.
 
 ### 8. Razorpay
 

@@ -1,4 +1,5 @@
-"""Gives every request an id, returns it in a header and logs one line per request."""
+"""Gives every request an id, returns it in a header, logs one line per request,
+and answers crashes with a 500 that carries the same id as their logged trace."""
 
 import logging
 import re
@@ -7,7 +8,7 @@ from uuid import uuid4
 
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
-from app.core.errors import AppError, problem
+from app.core.errors import AppError, log_unexpected, problem, server_error
 from app.core.logging import request_id_var, tenant_id_var
 
 logger = logging.getLogger("app.request")
@@ -32,11 +33,13 @@ class RequestContextMiddleware:
         tenant_token = tenant_id_var.set(None)
         started = time.perf_counter()
         status = 500
+        response_started = False
 
         async def send_with_request_id(message: Message) -> None:
-            nonlocal status
+            nonlocal status, response_started
             if message["type"] == "http.response.start":
                 status = message["status"]
+                response_started = True
                 headers = list(message.get("headers", []))
                 headers.append((REQUEST_ID_HEADER, request_id.encode("latin-1")))
                 message["headers"] = headers
@@ -44,6 +47,15 @@ class RequestContextMiddleware:
 
         try:
             await self.app(scope, receive, send_with_request_id)
+        except Exception as exc:
+            # A crash is answered here, not by the framework's outer handler: out
+            # there the request id is already cleared, so the trace and the 500
+            # answer would carry no id to find each other by.
+            log_unexpected(exc)
+            if response_started:
+                # Half an answer is already sent; nothing better can follow.
+                raise
+            await server_error()(scope, receive, send_with_request_id)
         finally:
             logger.info(
                 "request",
