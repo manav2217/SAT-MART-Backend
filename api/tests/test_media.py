@@ -15,7 +15,7 @@ from app.modules.media.storage import (
     SupabaseStorage,
     build_storage,
 )
-from app.modules.tenancy.permissions import Role
+from app.modules.shop.permissions import Role
 from tests.conftest import FakeMediaStorage, as_user
 from tests.helpers import add_member, make_shop
 
@@ -47,7 +47,7 @@ async def test_staff_upload_an_image(
 
     assert response.status_code == 201
     path = response.json()["path"]
-    assert path.startswith(f"{shop.tenant_id}/{shop.store_id}/")
+    assert path.startswith("catalogue/")
     assert path.endswith(f".{extension}")
     assert response.json()["url"] == f"https://img.test/{path}"
     assert media.saved == {path: (data, content_type)}
@@ -127,7 +127,6 @@ async def test_a_storage_failure_is_reported_as_temporary(
 
 async def test_who_may_upload(api: AsyncClient, db_session: AsyncSession) -> None:
     shop = await make_shop(db_session, "sat-mart")
-    other = await make_shop(db_session, "other-shop")
     await add_member(db_session, shop, "rider", Role.DELIVERY)
 
     assert (await api.post(f"{shop.admin}/images", content=JPEG)).status_code == 401
@@ -135,8 +134,8 @@ async def test_who_may_upload(api: AsyncClient, db_session: AsyncSession) -> Non
         await api.post(f"{shop.admin}/images", content=JPEG, headers=as_user("rider"))
     ).status_code == 403
     assert (
-        await api.post(f"{other.admin}/images", content=JPEG, headers=as_user(shop.owner))
-    ).status_code == 404
+        await api.post(f"{shop.admin}/images", content=JPEG, headers=as_user("a-customer"))
+    ).status_code == 403
 
 
 # --- storage backends -------------------------------------------------------

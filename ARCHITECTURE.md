@@ -58,10 +58,11 @@ flowchart LR
   database. Supabase is used for sign-in, the database and image storage only;
   its own data API is not used (all tables are in the `app` schema).
 - **Who is calling.** Users sign in with Supabase and send its token; the API
-  checks it against Supabase's public keys. The agent sends an agent key tied
-  to one store. Cloud Scheduler sends a Google ID token.
-- **One store per mobile build.** `STORE_ID` is fixed at build time. The
-  dashboard can switch between stores the user works at.
+  checks it against Supabase's public keys. The agent sends an agent key.
+  Cloud Scheduler sends a Google ID token.
+- **One shop.** The system runs one shop, SAT MART. Its name, opening and
+  delivery rules are one settings row; staff roles belong to the user. There
+  are no store ids in addresses, tokens or builds.
 - **No realtime connection.** The dashboard asks again every 20 seconds; the
   app every 20 seconds on order screens. Push notifications cover the rest.
 - **Clients are generated from the API.** The web types and the mobile client
@@ -89,7 +90,7 @@ Stock (`items.stock`) is only changed by the sync. Orders hold stock in
    the app asks the API for a Razorpay order and opens Razorpay checkout.
 3. Payment is confirmed by whichever arrives first: the app's
    `/payment/verify` call or Razorpay's webhook.
-4. Unpaid online orders are cancelled after the store's payment window
+4. Unpaid online orders are cancelled after the shop's payment window
    (default 15 minutes) by a scheduled job.
 
 ```

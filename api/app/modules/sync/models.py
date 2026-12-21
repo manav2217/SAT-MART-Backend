@@ -8,7 +8,6 @@ from sqlalchemy import (
     DateTime,
     Enum,
     ForeignKey,
-    ForeignKeyConstraint,
     Index,
     String,
     func,
@@ -18,21 +17,14 @@ from sqlalchemy.orm import Mapped, mapped_column
 from app.core.db import Base, TimestampMixin, enum_values
 from app.core.ids import uuid7
 from app.modules.identity.models import User
-from app.modules.tenancy.models import Store, Tenant
 
 
 class AgentKey(TimestampMixin, Base):
-    """A key for one store's sync agent. Only a hash of the key is stored."""
+    """A key for the shop's sync agent. Only a hash of the key is stored."""
 
     __tablename__ = "agent_keys"
-    __table_args__ = (
-        ForeignKeyConstraint(["store_id", "tenant_id"], [Store.id, Store.tenant_id]),
-        Index("ix_agent_keys_store_id", "store_id"),
-    )
 
     id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid7)
-    tenant_id: Mapped[UUID] = mapped_column(ForeignKey(Tenant.id))
-    store_id: Mapped[UUID] = mapped_column()
     name: Mapped[str] = mapped_column(String(100))
     # The public part of the key: finds the row, and is safe to show in lists.
     prefix: Mapped[str] = mapped_column(String(16), unique=True)
@@ -51,14 +43,9 @@ class SyncStatus(enum.StrEnum):
 
 class SyncRun(Base):
     __tablename__ = "sync_runs"
-    __table_args__ = (
-        ForeignKeyConstraint(["store_id", "tenant_id"], [Store.id, Store.tenant_id]),
-        Index("ix_sync_runs_store_id_started_at", "store_id", "started_at"),
-    )
+    __table_args__ = (Index("ix_sync_runs_started_at", "started_at"),)
 
     id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid7)
-    tenant_id: Mapped[UUID] = mapped_column(ForeignKey(Tenant.id))
-    store_id: Mapped[UUID] = mapped_column()
     agent_key_id: Mapped[UUID | None] = mapped_column(ForeignKey(AgentKey.id))
     status: Mapped[SyncStatus] = mapped_column(
         Enum(

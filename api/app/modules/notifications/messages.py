@@ -38,20 +38,20 @@ def rupees(paise: int) -> str:
 
 
 def _data(order: Order, status: OrderStatus) -> dict[str, str]:
-    return {"order_id": str(order.id), "store_id": str(order.store_id), "status": status.value}
+    return {"order_id": str(order.id), "status": status.value}
 
 
 def how_it_is_paid(order: Order) -> str:
     if order.payment_method is PaymentMethod.ONLINE:
         return "Paid online"
-    return "Pay at store" if order.fulfillment is Fulfillment.PICKUP else "Cash on delivery"
+    return "Pay at the shop" if order.fulfillment is Fulfillment.PICKUP else "Cash on delivery"
 
 
 def how_it_is_fulfilled(order: Order) -> str:
-    return "Store pickup" if order.fulfillment is Fulfillment.PICKUP else "Home delivery"
+    return "Shop pickup" if order.fulfillment is Fulfillment.PICKUP else "Home delivery"
 
 
-def for_customer(order: Order, status: OrderStatus, store_name: str) -> Message | None:
+def for_customer(order: Order, status: OrderStatus, shop_name: str) -> Message | None:
     n = f"#{order.order_no}"
     pickup = order.fulfillment is Fulfillment.PICKUP
     paid = order.payment_status in (PaymentStatus.PAID, PaymentStatus.REFUND_PENDING)
@@ -66,17 +66,17 @@ def for_customer(order: Order, status: OrderStatus, store_name: str) -> Message 
         S.OUT_FOR_DELIVERY: (f"Order {n} is out for delivery", "It's on the way to you."),
         S.READY_FOR_PICKUP: (
             f"Order {n} is ready for pickup",
-            f"Please collect it from {store_name}.",
+            f"Please collect it from {shop_name}.",
         ),
         S.COMPLETED: (
             f"Order {n} picked up" if pickup else f"Order {n} delivered",
-            f"Thank you for shopping with {store_name}!",
+            f"Thank you for shopping with {shop_name}!",
         ),
         S.CANCELLED: (
             f"Order {n} was cancelled",
-            "Your payment will be refunded. Contact the store if you have any questions."
+            "Your payment will be refunded. Contact the shop if you have any questions."
             if paid
-            else "Contact the store if you have any questions.",
+            else "Contact the shop if you have any questions.",
         ),
     }
     text = texts.get(status)
@@ -84,7 +84,7 @@ def for_customer(order: Order, status: OrderStatus, store_name: str) -> Message 
 
 
 def is_new_order(previous: OrderStatus | None, status: OrderStatus) -> bool:
-    """An order becomes news to the store when it is placed: at once for cash,
+    """An order becomes news to the shop when it is placed: at once for cash,
     once paid for online."""
     return status is S.PLACED and previous is not S.PLACED
 
@@ -92,7 +92,7 @@ def is_new_order(previous: OrderStatus | None, status: OrderStatus) -> bool:
 def is_customer_cancellation(
     previous: OrderStatus | None, status: OrderStatus, actor: Actor
 ) -> bool:
-    """The customer cancelled an order the store had already been told about."""
+    """The customer cancelled an order the shop had already been told about."""
     return status is S.CANCELLED and previous is S.PLACED and actor is Actor.CUSTOMER
 
 

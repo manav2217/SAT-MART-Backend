@@ -6,7 +6,7 @@ from datetime import datetime
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import DateTime, Enum, ForeignKey, ForeignKeyConstraint, Index, String, func
+from sqlalchemy import DateTime, Enum, ForeignKey, Index, String, func
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -14,7 +14,6 @@ from app.core.db import Base, enum_values
 from app.core.ids import uuid7
 from app.modules.identity.models import User
 from app.modules.orders.models import Order
-from app.modules.tenancy.models import Store, Tenant
 
 
 class DeviceApp(enum.StrEnum):
@@ -86,17 +85,11 @@ class StaffNoticeKind(enum.StrEnum):
 
 
 class StaffNotice(Base):
-    """One line of the dashboard's notification list. Shared by the store's staff."""
+    """One line of the dashboard's notification list. Shared by all staff."""
 
     __tablename__ = "staff_notices"
-    __table_args__ = (
-        ForeignKeyConstraint(["store_id", "tenant_id"], [Store.id, Store.tenant_id]),
-        Index("ix_staff_notices_store_id_id", "store_id", "id"),
-    )
 
     id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid7)
-    tenant_id: Mapped[UUID] = mapped_column(ForeignKey(Tenant.id))
-    store_id: Mapped[UUID] = mapped_column()
     kind: Mapped[StaffNoticeKind] = mapped_column(_enum(StaffNoticeKind, "staff_notice_kind"))
     order_id: Mapped[UUID | None] = mapped_column(ForeignKey(Order.id, ondelete="CASCADE"))
     title: Mapped[str] = mapped_column(String(200))

@@ -9,7 +9,7 @@ from uuid import uuid4
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from app.core.errors import AppError, log_unexpected, problem, server_error
-from app.core.logging import request_id_var, tenant_id_var
+from app.core.logging import request_id_var
 
 logger = logging.getLogger("app.request")
 
@@ -30,7 +30,6 @@ class RequestContextMiddleware:
         supplied = dict(scope["headers"]).get(REQUEST_ID_HEADER, b"").decode("latin-1")
         request_id = supplied if _SAFE_REQUEST_ID.match(supplied) else uuid4().hex
         request_token = request_id_var.set(request_id)
-        tenant_token = tenant_id_var.set(None)
         started = time.perf_counter()
         status = 500
         response_started = False
@@ -66,7 +65,6 @@ class RequestContextMiddleware:
                     "duration_ms": round((time.perf_counter() - started) * 1000, 1),
                 },
             )
-            tenant_id_var.reset(tenant_token)
             request_id_var.reset(request_token)
 
 
@@ -76,7 +74,7 @@ MAX_BODY_BYTES = 1024 * 1024
 # Routes that need more: an image upload (its own limit is 5 MB, checked in the
 # route) and a sync batch (up to 1000 items).
 _LARGER_BODIES: list[tuple[re.Pattern[str], int]] = [
-    (re.compile(r"^/v1/admin/stores/[^/]+/images$"), 5 * 1024 * 1024 + 64 * 1024),
+    (re.compile(r"^/v1/admin/images$"), 5 * 1024 * 1024 + 64 * 1024),
     (re.compile(r"^/v1/agent/sync-runs/[^/]+/items$"), 4 * 1024 * 1024),
 ]
 

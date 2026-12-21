@@ -17,9 +17,9 @@ from sqlalchemy import (
     DateTime,
     Enum,
     ForeignKey,
-    ForeignKeyConstraint,
     Index,
     Numeric,
+    SmallInteger,
     String,
     UniqueConstraint,
     false,
@@ -32,7 +32,6 @@ from app.core.db import Base, TimestampMixin, enum_values
 from app.core.ids import uuid7
 from app.modules.catalogue.models import Item
 from app.modules.identity.models import User
-from app.modules.tenancy.models import Store, Tenant
 
 
 class OrderStatus(enum.StrEnum):
@@ -84,24 +83,24 @@ def _enum(enum_class: type[enum.Enum], name: str) -> Enum:
 
 
 class OrderCounter(Base):
-    """The last order number given out in a store. Numbers are per store."""
+    """The last order number given out. One row, always id 1."""
 
     __tablename__ = "order_counters"
+    __table_args__ = (CheckConstraint("id = 1", name="single_row"),)
 
-    store_id: Mapped[UUID] = mapped_column(ForeignKey(Store.id), primary_key=True)
+    id: Mapped[int] = mapped_column(SmallInteger, primary_key=True)
     last_number: Mapped[int] = mapped_column()
 
 
 class Order(TimestampMixin, Base):
     __tablename__ = "orders"
     __table_args__ = (
-        ForeignKeyConstraint(["store_id", "tenant_id"], [Store.id, Store.tenant_id]),
-        UniqueConstraint("store_id", "order_no"),
+        UniqueConstraint("order_no"),
         # A retried "place order" request finds the order it already made.
-        UniqueConstraint("user_id", "store_id", "idempotency_key"),
+        UniqueConstraint("user_id", "idempotency_key"),
         CheckConstraint("total_paise = subtotal_paise + delivery_fee_paise", name="total_adds_up"),
         Index("ix_orders_user_id_created_at", "user_id", "created_at"),
-        Index("ix_orders_store_id_status_created_at", "store_id", "status", "created_at"),
+        Index("ix_orders_status_created_at", "status", "created_at"),
         # Finds unpaid orders whose time to pay has run out.
         Index(
             "ix_orders_payment_expires_at",
@@ -111,8 +110,6 @@ class Order(TimestampMixin, Base):
     )
 
     id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid7)
-    tenant_id: Mapped[UUID] = mapped_column(ForeignKey(Tenant.id))
-    store_id: Mapped[UUID] = mapped_column()
     order_no: Mapped[int] = mapped_column()
     user_id: Mapped[UUID] = mapped_column(ForeignKey(User.id))
     status: Mapped[OrderStatus] = mapped_column(_enum(OrderStatus, "order_status"))

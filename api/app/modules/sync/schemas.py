@@ -61,9 +61,7 @@ class SyncRunOut(BaseModel):
 
 
 class AgentIdentity(BaseModel):
-    tenant_id: UUID
-    store_id: UUID
-    store_name: str
+    shop_name: str
 
 
 class AgentKeyOut(BaseModel):

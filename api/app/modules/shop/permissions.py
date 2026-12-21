@@ -11,7 +11,7 @@ class Role(StrEnum):
 
 
 class Permission(StrEnum):
-    STORE_READ = "store:read"
+    SHOP_READ = "shop:read"
     MEMBERS_READ = "members:read"
     MEMBERS_MANAGE = "members:manage"
     CATALOGUE_READ = "catalogue:read"
@@ -29,7 +29,7 @@ class Permission(StrEnum):
     APP_ERRORS_READ = "app_errors:read"
 
 
-_EVERYONE = frozenset({Permission.STORE_READ, Permission.CATALOGUE_READ, Permission.DELIVERIES})
+_EVERYONE = frozenset({Permission.SHOP_READ, Permission.CATALOGUE_READ, Permission.DELIVERIES})
 _SHOP_FLOOR = _EVERYONE | {
     Permission.CATALOGUE_MANAGE,
     Permission.SYNC_READ,

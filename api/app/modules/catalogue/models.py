@@ -1,4 +1,4 @@
-"""Catalogue tables: categories, items and banners of one store.
+"""Catalogue tables: the shop's categories, items and banners.
 
 Money is stored in paise (whole numbers). Images are stored as a path inside
 the media store, never as a full URL, so the host can change.
@@ -15,12 +15,10 @@ from sqlalchemy import (
     DateTime,
     Enum,
     ForeignKey,
-    ForeignKeyConstraint,
     Index,
     Numeric,
     String,
     Text,
-    UniqueConstraint,
     false,
     true,
 )
@@ -28,7 +26,6 @@ from sqlalchemy.orm import Mapped, mapped_column
 
 from app.core.db import Base, TimestampMixin, enum_values
 from app.core.ids import uuid7
-from app.modules.tenancy.models import Store, Tenant
 
 
 class ItemSource(enum.StrEnum):
@@ -40,20 +37,11 @@ class ItemSource(enum.StrEnum):
 
 class Category(TimestampMixin, Base):
     __tablename__ = "categories"
-    __table_args__ = (
-        ForeignKeyConstraint(["store_id", "tenant_id"], [Store.id, Store.tenant_id]),
-        # Lets items and banners reference (id, store_id) together, so they can
-        # never point at a category of a different store.
-        UniqueConstraint("id", "store_id"),
-        UniqueConstraint("store_id", "external_id"),
-        Index("ix_categories_store_id_sort_order", "store_id", "sort_order", "name"),
-    )
+    __table_args__ = (Index("ix_categories_sort_order", "sort_order", "name"),)
 
     id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid7)
-    tenant_id: Mapped[UUID] = mapped_column(ForeignKey(Tenant.id))
-    store_id: Mapped[UUID] = mapped_column()
     # The group's name in the billing software. Null for categories made by staff.
-    external_id: Mapped[str | None] = mapped_column(String(200))
+    external_id: Mapped[str | None] = mapped_column(String(200), unique=True)
     name: Mapped[str] = mapped_column(String(200))
     image_path: Mapped[str | None] = mapped_column(String(300))
     sort_order: Mapped[int] = mapped_column(server_default="0")
@@ -63,16 +51,13 @@ class Category(TimestampMixin, Base):
 class Item(TimestampMixin, Base):
     __tablename__ = "items"
     __table_args__ = (
-        ForeignKeyConstraint(["store_id", "tenant_id"], [Store.id, Store.tenant_id]),
-        ForeignKeyConstraint(["category_id", "store_id"], [Category.id, Category.store_id]),
-        UniqueConstraint("store_id", "external_id"),
         CheckConstraint("price_paise >= 0", name="price_not_negative"),
         CheckConstraint("mrp_paise >= 0", name="mrp_not_negative"),
         CheckConstraint("reserved >= 0", name="reserved_not_negative"),
         # Listing order, and the cursor used to page through it.
-        Index("ix_items_store_id_name_id", "store_id", "name", "id"),
-        Index("ix_items_store_id_category_id", "store_id", "category_id"),
-        Index("ix_items_store_id_barcode", "store_id", "barcode"),
+        Index("ix_items_name_id", "name", "id"),
+        Index("ix_items_category_id", "category_id"),
+        Index("ix_items_barcode", "barcode"),
         # Search by part of the name (ILIKE '%...%'). pg_trgm; see its migration.
         Index(
             "ix_items_name_trgm",
@@ -83,14 +68,12 @@ class Item(TimestampMixin, Base):
     )
 
     id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid7)
-    tenant_id: Mapped[UUID] = mapped_column(ForeignKey(Tenant.id))
-    store_id: Mapped[UUID] = mapped_column()
     # The item code in the billing software. Null for items made by staff.
-    external_id: Mapped[str | None] = mapped_column(String(100))
+    external_id: Mapped[str | None] = mapped_column(String(100), unique=True)
     barcode: Mapped[str | None] = mapped_column(String(64))
     name: Mapped[str] = mapped_column(String(300))
     description: Mapped[str | None] = mapped_column(Text)
-    category_id: Mapped[UUID | None] = mapped_column()
+    category_id: Mapped[UUID | None] = mapped_column(ForeignKey(Category.id))
     brand: Mapped[str | None] = mapped_column(String(200))
     unit: Mapped[str | None] = mapped_column(String(50))
     mrp_paise: Mapped[int] = mapped_column(BigInteger, server_default="0")
@@ -130,18 +113,12 @@ class Item(TimestampMixin, Base):
 
 class Banner(TimestampMixin, Base):
     __tablename__ = "banners"
-    __table_args__ = (
-        ForeignKeyConstraint(["store_id", "tenant_id"], [Store.id, Store.tenant_id]),
-        ForeignKeyConstraint(["category_id", "store_id"], [Category.id, Category.store_id]),
-        Index("ix_banners_store_id_sort_order", "store_id", "sort_order"),
-    )
+    __table_args__ = (Index("ix_banners_sort_order", "sort_order"),)
 
     id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid7)
-    tenant_id: Mapped[UUID] = mapped_column(ForeignKey(Tenant.id))
-    store_id: Mapped[UUID] = mapped_column()
     title: Mapped[str | None] = mapped_column(String(200))
     image_path: Mapped[str] = mapped_column(String(300))
     # Tapping the banner opens this category, if set.
-    category_id: Mapped[UUID | None] = mapped_column()
+    category_id: Mapped[UUID | None] = mapped_column(ForeignKey(Category.id))
     sort_order: Mapped[int] = mapped_column(server_default="0")
     is_active: Mapped[bool] = mapped_column(server_default=true())

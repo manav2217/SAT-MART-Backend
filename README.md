@@ -18,10 +18,10 @@ docker compose up --build
 API on http://localhost:8000, database on `localhost:5433` (user, password and
 database all `satmart`). Migrations run on start.
 
-Create a shop to work with:
+Name the shop and make `owner-1` its owner (safe to run again):
 
 ```bash
-docker compose exec api python -m app.cli create-tenant --name "Demo Mart" --slug demo --owner-subject owner-1
+docker compose exec api python -m app.cli setup-shop --name "SAT MART" --owner-subject owner-1
 ```
 
 ## Develop
@@ -43,13 +43,15 @@ every run.
 
 Migrations run before new code goes live, so each one must work with the code
 still running: add a column, use it in the next deploy, drop the old one later.
+The single-shop migration (`75333a4c0408`) is the one exception; see
+[deploy/README.md](deploy/README.md#the-one-exception-the-single-shop-migration).
 
 ## Operator commands
 
 | Command | Does |
 |---|---|
-| `python -m app.cli create-tenant --name ... --slug ... --owner-subject <supabase-user-id>` | Create a business, its first store and its owner |
-| `python -m app.cli create-agent-key --store-id <id> --name "Shop PC"` | Create a sync agent key (shown once) |
+| `python -m app.cli setup-shop --owner-subject <supabase-user-id> [--name "SAT MART"]` | Name the shop and make someone its owner. Safe to run again |
+| `python -m app.cli create-agent-key --name "Shop PC"` | Create a sync agent key (shown once) |
 | `python -m app.cli expire-orders` | Cancel unpaid online orders now |
 
 In production these run as the `satmart-cli` Cloud Run job (see
@@ -76,7 +78,7 @@ Environment variables. For running outside Docker, put them in `api/.env`
 | `MEDIA_BUCKET` | | `images` | Public bucket for `supabase` |
 | `MEDIA_PUBLIC_BASE_URL` | | | Base address for image URLs, e.g. a CDN |
 | `SUPABASE_URL`, `SUPABASE_SERVICE_KEY` | for `supabase` | | Used only to upload images. Secret |
-| `RAZORPAY_KEY_ID`, `RAZORPAY_KEY_SECRET` | online payments | | Without them shops take cash only. Secret |
+| `RAZORPAY_KEY_ID`, `RAZORPAY_KEY_SECRET` | online payments | | Without them the shop takes cash only. Secret |
 | `RAZORPAY_WEBHOOK_SECRET` | online payments | | Checks Razorpay's webhook calls. Secret |
 | `FCM_SERVICE_ACCOUNT` | push | | Firebase service account JSON. Secret |
 | `DASHBOARD_URL` | | | Used in notification and invite links |
@@ -116,7 +118,7 @@ api/
     core/        settings, database, errors, logging, middleware
     modules/     one folder per area: addresses, catalogue, diagnostics,
                  health, identity, media, notifications, orders, payments,
-                 stats, sync, tasks, tenancy
+                 shop, stats, sync, tasks
     api_docs.py  conventions and error codes shown in Swagger
     cli.py       operator commands
     main.py      entry point
@@ -132,7 +134,7 @@ Inside a module: `router` (HTTP) → `service` (rules, transactions) →
 Business limits are constants at the top of their module, e.g. order limits in
 `app/modules/orders/service.py`, sync safeguards in
 `app/modules/catalogue/ingest.py`, role permissions in
-`app/modules/tenancy/permissions.py`.
+`app/modules/shop/permissions.py`.
 
 ## Deploy
 

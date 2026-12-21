@@ -23,7 +23,7 @@ pushed to `main` and deployed. Details in [Gaps found](#gaps-found) below.
 | Deploy logs | GitHub > Actions > Deploy |
 | Test logs | GitHub > Actions > CI |
 | Shop PC sync | On the shop PC: `agent\logs\sync.log`. Also every sync run is saved in the database and shown in the dashboard's Sync screen |
-| Errors in the customer app / dashboard | Saved in the database table `app_errors`. Read with `GET /v1/admin/stores/{store_id}/app-errors` (owners) |
+| Errors in the customer app / dashboard | Saved in the database table `app_errors`. Read with `GET /v1/admin/app-errors` (owners) |
 | Supabase sign-in problems | Supabase dashboard > Logs > Auth |
 | Payment problems | Razorpay dashboard > Webhooks (delivery history) and Payments |
 
@@ -39,8 +39,8 @@ fields. Example of the line written for every request:
 
 ```json
 {"time": "2026-12-10T14:43:06+00:00", "severity": "INFO", "logger": "app.request",
- "message": "request", "request_id": "23d78313b156...", "tenant_id": "0193...",
- "method": "POST", "path": "/v1/orders", "status": 201, "duration_ms": 84.2}
+ "message": "request", "request_id": "23d78313b156...", "method": "POST",
+ "path": "/v1/orders", "status": 201, "duration_ms": 84.2}
 ```
 
 | Field | Meaning |
@@ -48,7 +48,6 @@ fields. Example of the line written for every request:
 | `severity` | `INFO`, `WARNING`, `ERROR`. Google uses it for colours, filters and alerts |
 | `logger` | Which part of the code wrote it, e.g. `app.modules.payments.service` |
 | `request_id` | Unique id of the request. The same id is sent back to the caller in the `X-Request-ID` header and in every error body |
-| `tenant_id` | Which business the request was for (empty for public or customer requests) |
 | `exception` | Full error trace, when there is one. Kept inside one line, so it is never split |
 
 ## How to debug a problem, step by step

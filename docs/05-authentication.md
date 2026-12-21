@@ -5,11 +5,11 @@ Four kinds of callers. Each proves itself in a different way.
 | Caller | How it proves who it is | Checked in |
 |---|---|---|
 | Customer (mobile app) | Supabase login token (phone + OTP) | `identity/tokens.py`, `identity/deps.py` |
-| Staff (web dashboard) | Supabase login token (email + password) | same, plus role check in `tenancy/context.py` |
+| Staff (web dashboard) | Supabase login token (email + password) | same, plus role check in `shop/context.py` |
 | Shop PC (sync agent) | Agent key | `sync/deps.py`, `sync/keys.py` |
 | Cloud Scheduler | Google ID token | `tasks/auth.py` |
 
-Public catalogue addresses (`/v1/stores/...`) need no sign-in.
+Public catalogue addresses (`/v1/shop/...`) need no sign-in.
 
 ## Customers and staff: Supabase tokens
 
@@ -42,22 +42,19 @@ sequenceDiagram
 
 Settings: `AUTH_JWKS_URL`, `AUTH_ISSUER`, `AUTH_AUDIENCE`.
 
-## Staff: roles per store (authorisation)
+## Staff: roles (authorisation)
 
-Being signed in is not enough for staff screens. Every
-`/v1/admin/stores/{store_id}/...` address:
+Being signed in is not enough for staff screens. Every `/v1/admin/...`
+address:
 
 1. checks the token (above);
-2. finds the user's **membership** for that `store_id`;
-3. checks the store and business are active;
-4. checks the role has the needed **permission**;
-5. builds a "store scope" that every database query must use.
+2. finds the user's **membership** (their one staff role);
+3. checks the role has the needed **permission**.
 
-No membership → `404` (the store looks like it does not exist).
-Wrong role → `403` with code `auth.forbidden`.
+No membership, or the wrong role → `403` with code `auth.forbidden`.
 
-The role table is on [page 3](03-features.md#2-businesses-stores-and-roles).
-Code: `tenancy/permissions.py` (rules) and `tenancy/context.py` (the check).
+The role table is on [page 3](03-features.md#2-the-shop-and-staff-roles).
+Code: `shop/permissions.py` (rules) and `shop/context.py` (the check).
 
 How staff get a role: the owner invites their email, they sign in with that
 email, and accept with the one-time code. Supabase must have **Confirm
@@ -69,8 +66,8 @@ email** on, so nobody can sign up with someone else's email and accept their inv
   `sm_agent_<12 hex>_<64 hex>`. **Shown once.**
 - Only the prefix and a SHA-256 hash are stored. If the database leaked, the
   keys could not be rebuilt.
-- One key belongs to one store. It can only call `/v1/agent/...` for that store.
-- Max 5 active keys per store. A key can be revoked at once from the dashboard.
+- A key can only call `/v1/agent/...` (upload items); it cannot read orders or customers.
+- Max 5 active keys at once. A key can be revoked at once from the dashboard.
 - `last_used_at` is updated (about once a minute) so you can see if the PC is still syncing.
 - The agent refuses to send its key over plain `http://`.
 

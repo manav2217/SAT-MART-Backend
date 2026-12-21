@@ -9,10 +9,10 @@ from app.core.middleware import MAX_BODY_BYTES, body_limit
 
 def test_larger_limits_only_where_needed() -> None:
     assert body_limit("/v1/app-errors") == MAX_BODY_BYTES
-    assert body_limit("/v1/admin/stores/abc/items") == MAX_BODY_BYTES
-    assert body_limit("/v1/admin/stores/abc/images") > 5 * 1024 * 1024
+    assert body_limit("/v1/admin/items") == MAX_BODY_BYTES
+    assert body_limit("/v1/admin/images") > 5 * 1024 * 1024
     assert body_limit("/v1/agent/sync-runs/abc/items") > MAX_BODY_BYTES
-    assert body_limit("/v1/admin/stores/abc/images/extra") == MAX_BODY_BYTES
+    assert body_limit("/v1/admin/images/extra") == MAX_BODY_BYTES
 
 
 async def test_a_declared_large_body_is_refused_unread(client: AsyncClient) -> None:

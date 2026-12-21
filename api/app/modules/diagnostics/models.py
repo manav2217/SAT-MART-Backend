@@ -8,7 +8,6 @@ from app.core.db import Base, enum_values
 from app.core.ids import uuid7
 from app.modules.identity.models import User
 from app.modules.notifications.models import DeviceApp
-from app.modules.tenancy.models import Store
 
 
 class AppError(Base):
@@ -19,14 +18,11 @@ class AppError(Base):
         Index("ix_app_errors_created_at", "created_at"),
         Index("ix_app_errors_user_id_created_at", "user_id", "created_at"),
         Index("ix_app_errors_client_hash_created_at", "client_hash", "created_at"),
-        Index("ix_app_errors_store_id_created_at", "store_id", "created_at"),
     )
 
     id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid7)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     user_id: Mapped[UUID | None] = mapped_column(ForeignKey(User.id, ondelete="SET NULL"))
-    # Which store's app or dashboard it happened in, when known.
-    store_id: Mapped[UUID | None] = mapped_column(ForeignKey(Store.id, ondelete="SET NULL"))
     # A one-way fingerprint of the sender's address, used only to limit floods.
     client_hash: Mapped[str] = mapped_column(String(32))
     app: Mapped[DeviceApp] = mapped_column(

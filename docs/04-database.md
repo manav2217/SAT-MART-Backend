@@ -24,9 +24,10 @@ Do not use the direct address: Cloud Run cannot reach it (IPv6 only).
 - **Quantities are decimals** (`Numeric(12,3)`), because some items are sold by kg or litre.
 - **Times are saved with time zone** (UTC inside the database).
 - **`created_at` / `updated_at`** are set by the database itself.
-- **Every store-owned row has `tenant_id` and `store_id`.** Every query on
-  those tables must be given a checked "store scope" in the code, so a staff
-  member of store A can never read store B's data by changing an id in the URL.
+- **One shop.** There are no tenant or store columns: the database holds one
+  shop's data. Its settings are the single row of `shop_settings` (`id = 1`,
+  enforced by a check), and order numbers come from the single row of
+  `order_counters`.
 - **Nothing important is deleted.** Items are hidden (`is_active`,
   `discontinued`), invitations are revoked, agent keys are revoked. Old orders
   keep pointing at real rows.
@@ -40,27 +41,17 @@ Do not use the direct address: Cloud Run cannot reach it (IPv6 only).
 
 ```mermaid
 erDiagram
-  tenants ||--o{ stores : has
-  stores ||--o{ memberships : has
-  users ||--o{ memberships : has
-  stores ||--|| store_settings : has
-  stores ||--o{ invitations : has
-  stores ||--o{ categories : has
-  stores ||--o{ items : has
-  stores ||--o{ banners : has
+  users ||--o| memberships : "staff role"
   categories ||--o{ items : groups
-  stores ||--o{ agent_keys : has
+  categories ||--o{ banners : "linked from"
   agent_keys ||--o{ sync_runs : made
   users ||--o{ addresses : has
   users ||--o{ orders : places
-  stores ||--o{ orders : receives
   orders ||--o{ order_items : contains
   items ||--o{ order_items : "is in"
   orders ||--o{ order_events : history
   orders ||--o{ payments : "paid by"
-  stores ||--|| order_counters : numbers
   users ||--o{ device_tokens : phones
-  stores ||--o{ staff_notices : bell
 ```
 
 ### People and access
@@ -68,28 +59,26 @@ erDiagram
 | Table | What it holds | Key points |
 |---|---|---|
 | `users` | One row per person who ever called the API | `auth_subject` = the Supabase user id (unique). Phone, email copied from the login token. No passwords here |
-| `tenants` | Businesses | `slug` unique |
-| `stores` | Shops of a business | `slug` unique, time zone default `Asia/Kolkata` |
-| `memberships` | Who works at which store, with which role | One row per user per store |
+| `memberships` | Who is staff, with which role | At most one row per user (`user_id` unique) |
 | `invitations` | Staff invites waiting to be accepted | Only the hash of the code is saved. Expires after 14 days |
-| `store_settings` | Open/closed, delivery, fees, pincodes, payment window | One row per store |
+| `shop_settings` | Shop name, time zone (default `Asia/Kolkata`), open/closed, delivery, fees, pincodes, payment window | Exactly one row, `id = 1` |
 
 ### Catalogue
 
 | Table | What it holds | Key points |
 |---|---|---|
-| `categories` | Item groups | Can come from sync (`external_id`) or be made by staff |
-| `items` | Products | `stock` is set only by the sync. `reserved` = held by open orders. `source` = synced or manual. `external_id` = code in the billing software |
+| `categories` | Item groups | Can come from sync (`external_id`, unique) or be made by staff |
+| `items` | Products | `stock` is set only by the sync. `reserved` = held by open orders. `source` = synced or manual. `external_id` = code in the billing software (unique) |
 | `banners` | Images on the app home screen | Can link to a category |
 
-Indexes on `items`: by store + name, store + category, store + barcode, and a
+Indexes on `items`: by name, by category, by barcode, and a
 **trigram** index on the name for fast partial search.
 
 ### Sync
 
 | Table | What it holds |
 |---|---|
-| `agent_keys` | Keys for the shop PC. Only a prefix and a SHA-256 hash are saved, never the key itself. Max 5 active per store |
+| `agent_keys` | Keys for the shop PC. Only a prefix and a SHA-256 hash are saved, never the key itself. Max 5 active at once |
 | `sync_runs` | One row per sync: start, end, status, counts, message |
 
 ### Orders and payments
@@ -97,10 +86,10 @@ Indexes on `items`: by store + name, store + category, store + barcode, and a
 | Table | What it holds | Key points |
 |---|---|---|
 | `addresses` | Customer saved addresses | Max 20 per user |
-| `orders` | Orders | Number unique per store. `(user, store, idempotency_key)` unique, so a repeated request cannot make two orders. `stock_reserved` says if stock is still held |
+| `orders` | Orders | Number unique. `(user, idempotency_key)` unique, so a repeated request cannot make two orders. `stock_reserved` says if stock is still held |
 | `order_items` | Lines of an order | Copy of name, unit, price, MRP at order time |
 | `order_events` | Every status change | From, to, who (customer / staff / system), when |
-| `order_counters` | Last order number per store | Locked while a number is taken, so numbers never repeat |
+| `order_counters` | Last order number (one row) | Locked while a number is taken, so numbers never repeat |
 | `payments` | Razorpay orders and payments | `provider_order_id` unique. `raw` keeps Razorpay's data for checking |
 
 ### Notifications and diagnostics
@@ -142,6 +131,7 @@ A new table **must** call `protect_table(...)` in its migration. A test
 | `..._31c6ea22a998_invitation_codes` | invitation codes |
 | `..._209e40e50bbb_api_role_and_row_security` | the `satmart_api` login and row-level security |
 | `..._4f0b695fefab_item_name_trigram_index` | fast item name search |
+| `..._75333a4c0408_single_shop` | one shop: moves the store's name, time zone and settings into `shop_settings`, drops every `tenant_id` / `store_id` and the `tenants`, `stores` and `store_settings` tables. Refuses to run if the database holds more than one store. Cannot be undone (restore a backup instead) |
 
 How to make a change:
 
@@ -154,7 +144,9 @@ uv run alembic upgrade head
 
 CI runs `alembic check`, which fails if the models and migrations do not match.
 On deploy, the migration job runs **before** the new code. So: add first, use
-later, remove last (see [page 1](01-deployment.md)).
+later, remove last (see [page 1](01-deployment.md)). The single-shop migration
+is the one exception to this rule
+([details](../deploy/README.md#the-one-exception-the-single-shop-migration)).
 
 ## Backups
 

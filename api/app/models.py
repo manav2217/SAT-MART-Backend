@@ -12,8 +12,8 @@ from app.modules.identity import models as identity_models
 from app.modules.notifications import models as notification_models
 from app.modules.orders import models as order_models
 from app.modules.payments import models as payment_models
+from app.modules.shop import models as shop_models
 from app.modules.sync import models as sync_models
-from app.modules.tenancy import models as tenancy_models
 
 __all__ = [
     "Base",
@@ -24,6 +24,6 @@ __all__ = [
     "notification_models",
     "order_models",
     "payment_models",
+    "shop_models",
     "sync_models",
-    "tenancy_models",
 ]

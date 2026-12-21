@@ -20,8 +20,9 @@ from app.modules.notifications.messages import Message
 from app.modules.notifications.models import DeviceApp, DeviceToken, OutboxEvent
 from app.modules.notifications.push import PushError, PushSender
 from app.modules.orders.models import Actor, Order, OrderStatus
-from app.modules.tenancy.models import Membership, Store
-from app.modules.tenancy.permissions import Role
+from app.modules.shop import rules
+from app.modules.shop.models import Membership
+from app.modules.shop.permissions import Role
 
 logger = logging.getLogger(__name__)
 
@@ -47,15 +48,13 @@ async def _customer_tokens(session: AsyncSession, user_id: UUID) -> list[str]:
     return list(rows)
 
 
-async def _staff_tokens(session: AsyncSession, order: Order, roles: Sequence[Role]) -> list[str]:
-    """Dashboard devices of this store's staff with one of the roles."""
+async def _staff_tokens(session: AsyncSession, roles: Sequence[Role]) -> list[str]:
+    """Dashboard devices of staff with one of the roles."""
     rows = await session.scalars(
         select(DeviceToken.token)
         .join(Membership, Membership.user_id == DeviceToken.user_id)
         .where(
             DeviceToken.app == DeviceApp.DASHBOARD,
-            Membership.tenant_id == order.tenant_id,
-            Membership.store_id == order.store_id,
             Membership.role.in_(roles),
         )
         .distinct()
@@ -69,7 +68,7 @@ async def _jobs(session: AsyncSession, event: OutboxEvent) -> list[Job]:
     order = await session.get(Order, UUID(str(payload["order_id"])))
     if order is None:
         return []
-    admins = await _staff_tokens(session, order, ADMIN_ROLES)
+    admins = await _staff_tokens(session, ADMIN_ROLES)
 
     if event.kind == hooks.REFUND_NEEDED:
         paid_twice = payload.get("paid_twice")
@@ -83,10 +82,10 @@ async def _jobs(session: AsyncSession, event: OutboxEvent) -> list[Job]:
     status = OrderStatus(payload["status"])
     previous = OrderStatus(payload["previous"]) if payload.get("previous") else None
     actor = Actor(payload.get("actor", Actor.SYSTEM.value))
-    store = await session.get(Store, order.store_id)
+    shop_name = (await rules.get_rules(session)).name
     jobs: list[tuple[list[str], Message, bool]] = []
 
-    customer = messages.for_customer(order, status, store.name if store else "the store")
+    customer = messages.for_customer(order, status, shop_name)
     # No push to the customer about a cancellation they made themselves.
     if customer is not None and not (status is OrderStatus.CANCELLED and actor is Actor.CUSTOMER):
         jobs.append((await _customer_tokens(session, order.user_id), customer, False))
@@ -95,7 +94,7 @@ async def _jobs(session: AsyncSession, event: OutboxEvent) -> list[Job]:
         jobs.append((admins, staff, True))
     riders = messages.for_delivery(order, previous, status)
     if riders is not None:
-        jobs.append((await _staff_tokens(session, order, (Role.DELIVERY,)), riders, True))
+        jobs.append((await _staff_tokens(session, (Role.DELIVERY,)), riders, True))
     return jobs
 
 

@@ -3,7 +3,7 @@
 Every error response looks like:
 
     {"type": "about:blank", "title": "...", "status": 404,
-     "code": "store.not_found", "detail": "...", "request_id": "..."}
+     "code": "order.not_found", "detail": "...", "request_id": "..."}
 
 `code` is stable and machine-readable; clients map it to their own wording.
 """

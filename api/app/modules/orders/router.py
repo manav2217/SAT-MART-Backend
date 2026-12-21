@@ -16,7 +16,6 @@ from app.modules.orders import repository, service
 from app.modules.orders.models import Order
 from app.modules.orders.schemas import OrderCreate, OrderLineOut, OrderOut, OrderSummary
 from app.modules.payments.gateway import PaymentGateway, get_payment_gateway
-from app.modules.tenancy.context import PublicStore, get_public_store
 
 router = APIRouter(tags=["orders"])
 
@@ -40,7 +39,7 @@ async def order_out(session: AsyncSession, order: Order) -> OrderOut:
 
 
 @router.post(
-    "/stores/{store_id}/orders",
+    "/orders",
     status_code=201,
     # Generated clients accept only the statuses listed here, so the replay's
     # 200 has to be declared or a successful retry looks like a failure.
@@ -53,7 +52,6 @@ async def order_out(session: AsyncSession, order: Order) -> OrderOut:
     dependencies=[Depends(deliver_soon)],
 )
 async def place_order(
-    shop: Annotated[PublicStore, Depends(get_public_store)],
     user: CurrentUser,
     data: OrderCreate,
     session: Session,
@@ -63,7 +61,7 @@ async def place_order(
         str, Header(description="A new random value per order, e.g. a UUID. Reuse it to retry.")
     ],
 ) -> OrderOut:
-    """Places an order at the store's current prices.
+    """Places an order at the shop's current prices.
 
     Send the same `Idempotency-Key` again after a timeout or a lost connection:
     the answer is the order that was already made, never a second one. For an
@@ -78,7 +76,6 @@ async def place_order(
         )
     placed = await service.place_order(
         session,
-        shop,
         user,
         data,
         idempotency_key=idempotency_key,
@@ -93,15 +90,12 @@ async def place_order(
 async def list_my_orders(
     user: CurrentUser,
     session: Session,
-    store_id: UUID | None = None,
     limit: Annotated[int, Query(ge=1, le=50)] = 20,
     cursor: UUID | None = None,
 ) -> Page[OrderSummary]:
     """The signed-in customer's orders, newest first."""
     rows = list(
-        await repository.list_own_orders(
-            session, user_id=user.id, store_id=store_id, before=cursor, limit=limit
-        )
+        await repository.list_own_orders(session, user_id=user.id, before=cursor, limit=limit)
     )
     return Page(
         items=[OrderSummary.model_validate(order) for order in rows[:limit]],
@@ -119,5 +113,5 @@ async def read_my_order(user: CurrentUser, order_id: UUID, session: Session) -> 
 
 @router.post("/orders/{order_id}/cancel", dependencies=[Depends(deliver_soon)])
 async def cancel_my_order(user: CurrentUser, order_id: UUID, session: Session) -> OrderOut:
-    """Cancels an order the store has not started on. Its stock is freed."""
+    """Cancels an order the shop has not started on. Its stock is freed."""
     return await order_out(session, await service.cancel_own_order(session, user, order_id))

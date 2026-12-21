@@ -10,18 +10,18 @@ dashboard and the shop-PC sync agent.
 | Caller | Sends |
 |---|---|
 | Customer, staff | `Authorization: Bearer <Supabase access token>` |
-| Sync agent | `Authorization: Bearer <agent key>` (the key decides the store) |
+| Sync agent | `Authorization: Bearer <agent key>` |
 | Scheduler | Google ID token, or `TASKS_TOKEN` outside production |
 
-Staff paths are `/v1/admin/stores/{store_id}/...`. A store the caller does not
-work at answers 404, the same as one that does not exist. Role permissions are
-in `app/modules/tenancy/permissions.py`.
+The API serves one shop. Customer paths that browse it are `/v1/shop/...` and
+need no login. Staff paths are `/v1/admin/...` and need a staff role (403
+otherwise). Role permissions are in `app/modules/shop/permissions.py`.
 
 ## Conventions
 
 - **Money** is whole paise (`2700` = ₹27.00). Stock and GST rate are decimal strings.
 - **Paging:** pass `next_cursor` back as `cursor`. `null` means the last page.
-- **Images:** upload first (`POST .../images`), then save the returned `path`
+- **Images:** upload first (`POST /v1/admin/images`), then save the returned `path`
   as `image_path`. Responses carry a ready `image_url`.
 - **Placing an order** needs an `Idempotency-Key` header. Same key again returns
   the same order (200 instead of 201).
@@ -51,7 +51,7 @@ Clients decide by `code`, never by `title`. `title` can be shown to the user.
 | `request.too_large` | 413 | |
 | `request.invalid_cursor` | 422 | |
 | `server.error` | 500 | |
-| `store.closed` | 409 | |
+| `shop.closed` | 409 | |
 | `order.delivery_unavailable`, `order.pickup_unavailable` | 409 | |
 | `order.cod_unavailable`, `order.online_unavailable` | 409 | |
 | `order.address_required` | 422 | |

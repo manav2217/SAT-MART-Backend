@@ -30,11 +30,11 @@ from app.modules.notifications.router import router as notifications_router
 from app.modules.orders.admin import router as staff_orders_router
 from app.modules.orders.router import router as orders_router
 from app.modules.payments.router import router as payments_router
+from app.modules.shop.members import router as members_router
+from app.modules.shop.router import router as shop_router
 from app.modules.stats.router import router as stats_router
 from app.modules.sync.router import router as sync_router
 from app.modules.tasks.router import router as tasks_router
-from app.modules.tenancy.members import router as members_router
-from app.modules.tenancy.router import router as tenancy_router
 
 
 @asynccontextmanager
@@ -84,7 +84,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     v1 = APIRouter(prefix="/v1")
     v1.include_router(identity_router)
-    v1.include_router(tenancy_router)
+    v1.include_router(shop_router)
     v1.include_router(catalogue_router)
     v1.include_router(media_router)
     v1.include_router(sync_router)

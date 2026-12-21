@@ -28,10 +28,9 @@ from app.modules.notifications.push import (
     target,
 )
 from app.modules.orders.models import Fulfillment, Order, OrderStatus, PaymentMethod, PaymentStatus
-from app.modules.tenancy.permissions import Role
 from tests.conftest import FakeRazorpay, as_user
-from tests.helpers import Shop, add_item, add_member, add_store, make_shop
-from tests.test_orders import ME, an_address, cart, placed
+from tests.helpers import Shop, make_shop
+from tests.test_orders import ME, cart, placed
 from tests.test_payments import captured, deliver, opened
 from tests.test_staff_orders import (
     MANAGER,
@@ -108,7 +107,7 @@ async def everyone_registers(api: AsyncClient, shop: Shop, slug: str = "sat-mart
 # --- what is written when an order changes ----------------------------------
 
 
-async def test_a_cash_order_is_news_for_the_store_at_once(
+async def test_a_cash_order_is_news_for_the_shop_at_once(
     api: AsyncClient, db_session: AsyncSession
 ) -> None:
     shop, salt = await a_shop(db_session)
@@ -116,13 +115,9 @@ async def test_a_cash_order_is_news_for_the_store_at_once(
     order = await placed(api, shop, cart((salt, 2)))
 
     [notice] = await notices(db_session)
-    assert (notice.kind.value, notice.store_id, str(notice.order_id)) == (
-        "new_order",
-        shop.store_id,
-        order["id"],
-    )
+    assert (notice.kind.value, str(notice.order_id)) == ("new_order", order["id"])
     assert notice.title == "New order #1001 · ₹54"
-    assert notice.body == "Store pickup · Pay at store"
+    assert notice.body == "Shop pickup · Pay at the shop"
     [event] = await queue(db_session)
     assert event.kind == "order.status_changed"
     assert event.payload == {
@@ -145,11 +140,11 @@ async def test_an_online_order_is_news_only_once_it_is_paid(
     await deliver(api, razorpay, captured(await opened(api, order["id"])))
 
     [notice] = await notices(db_session)
-    assert (notice.kind.value, notice.body) == ("new_order", "Store pickup · Paid online")
+    assert (notice.kind.value, notice.body) == ("new_order", "Shop pickup · Paid online")
     assert [event.payload["status"] for event in await queue(db_session)] == ["placed"]
 
 
-async def test_the_store_hears_when_a_customer_cancels_but_not_about_its_own_changes(
+async def test_the_shop_hears_when_a_customer_cancels_but_not_about_its_own_changes(
     api: AsyncClient, db_session: AsyncSession
 ) -> None:
     shop, salt = await a_shop(db_session)
@@ -163,7 +158,7 @@ async def test_the_store_hears_when_a_customer_cancels_but_not_about_its_own_cha
         (notice.kind.value, notice.title, notice.body) for notice in await notices(db_session)
     ] == [
         ("new_order", "New order #1001 · ₹54", "Asha Patel · Home delivery · Cash on delivery"),
-        ("new_order", "New order #1002 · ₹27", "Store pickup · Pay at store"),
+        ("new_order", "New order #1002 · ₹27", "Shop pickup · Pay at the shop"),
         ("cancelled", "Order #1001 cancelled", "Asha Patel cancelled the order."),
     ]
     # Every change is queued; who is told what is decided at delivery time.
@@ -194,7 +189,7 @@ async def test_an_unpaid_order_that_is_dropped_is_never_mentioned(
     assert sender.sent == []
 
 
-async def test_a_refund_that_is_due_is_put_in_front_of_the_store(
+async def test_a_refund_that_is_due_is_put_in_front_of_the_shop(
     api: AsyncClient, db_session: AsyncSession, razorpay: FakeRazorpay
 ) -> None:
     shop, salt = await a_shop(db_session)
@@ -224,9 +219,7 @@ async def test_each_change_reaches_the_people_it_concerns(
     api: AsyncClient, db_session: AsyncSession
 ) -> None:
     shop, salt = await a_shop(db_session)
-    other, _ = await a_shop(db_session, "other-mart")
     await everyone_registers(api, shop)
-    await everyone_registers(api, other, "other-mart")
     await register(api, "asha")
     await register(api, "bina")
     sender = FakeSender()
@@ -270,9 +263,8 @@ async def test_each_change_reaches_the_people_it_concerns(
     assert await after(move(api, shop, order["id"], "completed")) == {
         "customer": ["Order #1001 delivered"]
     }
-    # Nobody else was ever told: not another customer, not another store's people.
-    for stranger in ("bina", other.owner, f"{STAFF}-other-mart", f"{RIDER}-other-mart"):
-        assert sender.titles_for(device(stranger)) == []
+    # Nobody else was ever told: not another customer.
+    assert sender.titles_for(device("bina")) == []
 
 
 async def test_pushes_carry_what_the_apps_need_to_open_the_order(
@@ -291,11 +283,7 @@ async def test_pushes_carry_what_the_apps_need_to_open_the_order(
     (staff_devices, staff_message, staff_link), (devices, message, link) = sender.sent
     assert staff_devices == [device(shop.owner)]
     assert staff_message.body == "Asha Patel · Home delivery · Cash on delivery"
-    assert staff_message.data == {
-        "order_id": order["id"],
-        "store_id": str(shop.store_id),
-        "status": "placed",
-    }
+    assert staff_message.data == {"order_id": order["id"], "status": "placed"}
     # Clicking a dashboard notification opens the dashboard; the app opens itself.
     assert (staff_link, link) == ("https://dash.test", None)
     assert devices == [device("asha")]
@@ -306,7 +294,7 @@ async def test_pushes_carry_what_the_apps_need_to_open_the_order(
     assert sender.sent == []
 
 
-async def test_a_customer_is_not_told_about_their_own_cancellation_but_is_about_the_stores(
+async def test_a_customer_is_not_told_about_their_own_cancellation_but_is_about_the_shops(
     api: AsyncClient, db_session: AsyncSession, razorpay: FakeRazorpay
 ) -> None:
     shop, salt = await a_shop(db_session)
@@ -358,45 +346,12 @@ async def test_a_pickup_order_is_not_offered_to_delivery_staff(
     ]
 
 
-async def test_two_outlets_of_one_business_do_not_hear_each_others_orders(
-    api: AsyncClient, db_session: AsyncSession
-) -> None:
-    shop, salt = await a_shop(db_session)
-    outlet = await add_store(db_session, shop, "sat-mart-two")
-    rice = await add_item(db_session, outlet, "Rice")
-    await add_member(db_session, outlet, "omar", Role.STAFF)
-    await add_member(db_session, outlet, "ravi-two", Role.DELIVERY)
-    await everyone_registers(api, shop)
-    for subject in ("omar", "ravi-two"):
-        await register(api, subject, "dashboard")
-    sender = FakeSender()
-    address = await an_address(api)
-    here = await placed(api, shop, cart((salt, 1), fulfillment="delivery", address_id=address))
-    await walk(api, shop, here["id"], "confirmed", "packed")
-    await delivery.deliver_pending(db_session, sender)
-
-    assert sender.titles_for(device("omar")) == []
-    assert sender.titles_for(device("ravi-two")) == []
-    assert sender.titles_for(device("sita-sat-mart")) == ["New order #1001 · ₹27"]
-    assert sender.titles_for(device("ravi-sat-mart")) == ["Order #1001 ready for delivery"]
-
-    sender.sent.clear()
-    await placed(api, outlet, cart((rice, 1)), "bina")
-    await delivery.deliver_pending(db_session, sender)
-
-    assert sender.titles_for(device("omar")) == ["New order #1001 · ₹10"]
-    assert sender.titles_for(device("sita-sat-mart")) == []
-    # The owner works at both.
-    assert sender.titles_for(device(shop.owner)) == ["New order #1001 · ₹10"]
-
-
 async def test_a_push_goes_to_the_app_it_is_meant_for(
     api: AsyncClient, db_session: AsyncSession
 ) -> None:
     shop, salt = await a_shop(db_session)
-    other, _ = await a_shop(db_session, "other-mart")
-    # One person, two apps on two devices: staff here, and a shopper too.
-    shopper = other.owner
+    # One person, two apps on two devices: delivery staff here, and a shopper too.
+    shopper = f"{RIDER}-sat-mart"
 
     async def put(subject: str, app: str) -> str:
         token = f"{app}-app-of-{subject}-{'x' * 20}"
@@ -732,14 +687,12 @@ async def test_only_a_persons_most_recent_devices_are_kept(
 # --- the dashboard's list ---------------------------------------------------
 
 
-async def test_staff_read_the_stores_notifications_and_mark_them_read(
+async def test_staff_read_the_shops_notifications_and_mark_them_read(
     api: AsyncClient, db_session: AsyncSession
 ) -> None:
     shop, salt = await a_shop(db_session)
-    other, sugar = await a_shop(db_session, "other-mart")
     for customer in ("asha", "bina", "chitra"):
         await placed(api, shop, cart((salt, 1)), customer)
-    await placed(api, other, cart((sugar, 1)), "devi")
     url = f"{shop.admin}/notifications"
 
     page = (await api.get(f"{url}?limit=2", headers=who(STAFF))).json()
@@ -762,32 +715,22 @@ async def test_staff_read_the_stores_notifications_and_mark_them_read(
     assert [row["title"] for row in rest["items"]] == ["New order #1001 · ₹27"]
     assert rest["next_cursor"] is None
 
-    # Another store's staff can neither read nor mark these.
-    theirs = (
-        await api.get(f"{other.admin}/notifications", headers=who(STAFF, "other-mart"))
-    ).json()
-    assert [row["title"] for row in theirs["items"]] == ["New order #1001 · ₹27"]
+    # Customers can neither read nor mark these.
     stranger = await api.post(
-        f"{other.admin}/notifications/read",
-        json={"ids": [page["items"][0]["id"]]},
-        headers=who(STAFF, "other-mart"),
+        f"{url}/read", json={"ids": [page["items"][0]["id"]]}, headers=as_user("asha")
     )
-    assert stranger.status_code == 204
+    assert stranger.status_code == 403
     assert (await api.get(url, headers=who(STAFF))).json()["unread"] == 3
-    assert (await api.get(url, headers=who(STAFF, "other-mart"))).status_code == 404
 
     one = await api.post(f"{url}/read", json={"ids": [page["items"][0]["id"]]}, headers=who(STAFF))
     assert one.status_code == 204
     after = (await api.get(url, headers=who(MANAGER))).json()
-    # Read for one is read for all: it is the store's list.
+    # Read for one is read for all: it is the shop's list.
     assert after["unread"] == 2
     assert [row["read_at"] is not None for row in after["items"]] == [True, False, False]
 
     assert (await api.post(f"{url}/read", json={}, headers=who(STAFF))).status_code == 204
     assert (await api.get(url, headers=who(STAFF))).json()["unread"] == 0
-    assert (await api.get(f"{other.admin}/notifications", headers=as_user(other.owner))).json()[
-        "unread"
-    ] == 1
     # Delivery staff have their own screen; this list is not for them.
     assert (await api.get(url, headers=who(RIDER))).status_code == 403
     assert (await api.post(f"{url}/read", json={}, headers=who(RIDER))).status_code == 403
@@ -861,7 +804,7 @@ def test_customers_are_not_told_about_steps_that_are_not_news() -> None:
     )
     assert ready is not None and ready.body == "Please collect it from SAT MART."
     unpaid = messages.for_customer(order, S.CANCELLED, "SAT MART")
-    assert unpaid is not None and unpaid.body == "Contact the store if you have any questions."
+    assert unpaid is not None and unpaid.body == "Contact the shop if you have any questions."
 
 
 # --- talking to Firebase ----------------------------------------------------

@@ -9,9 +9,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.modules.catalogue.models import Item
 from app.modules.orders.models import Actor, Order, OrderEvent, OrderStatus, PaymentStatus
-from app.modules.tenancy.permissions import Role
+from app.modules.shop.permissions import Role
 from tests.conftest import FakeRazorpay, as_user
-from tests.helpers import Shop, add_item, add_member, add_store, make_shop
+from tests.helpers import Shop, add_item, add_member, make_shop
 from tests.test_orders import an_address, cart, order_row, placed, reserved
 from tests.test_payments import captured, deliver, opened
 
@@ -85,12 +85,11 @@ async def test_staff_see_the_stores_orders_newest_first(
 
     assert response.status_code == 200
     body = response.json()
-    # The order nobody has paid for yet is not the store's business.
+    # The order nobody has paid for yet is not the shop's business.
     assert [row["id"] for row in body["items"]] == [second["id"], first["id"]]
     assert body["next_cursor"] is None
     assert body["items"][0] | {"created_at": None} == {
         "id": second["id"],
-        "store_id": str(shop.store_id),
         "order_no": 1002,
         "status": "placed",
         "fulfillment": "delivery",
@@ -167,41 +166,19 @@ async def test_an_order_shows_its_lines_and_its_history(
     assert body["history"][1]["actor_user_id"] is not None
 
 
-async def test_staff_only_reach_orders_of_their_own_store(
+async def test_customers_cannot_reach_the_staff_order_screens(
     api: AsyncClient, db_session: AsyncSession
 ) -> None:
     shop, salt = await a_shop(db_session)
-    other, sugar = await a_shop(db_session, "other-mart")
-    outlet = await add_store(db_session, other, "other-mart-two")
-    rice = await add_item(db_session, outlet, "Rice")
-    mine = await placed(api, shop, cart((salt, 1)), "asha")
-    theirs = await placed(api, other, cart((sugar, 1)), "bina")
-    at_outlet = await placed(api, outlet, cart((rice, 1)), "chitra")
-    staff = who(STAFF)
+    order = await placed(api, shop, cart((salt, 1)), "asha")
+    customer = as_user("asha")
+    url = f"{shop.admin}/orders/{order['id']}"
 
-    listed = (await api.get(f"{shop.admin}/orders", headers=staff)).json()["items"]
-    assert [row["id"] for row in listed] == [mine["id"]]
-    # Asking another store for its orders: there is no such store, for this person.
-    assert (await api.get(f"{other.admin}/orders", headers=staff)).status_code == 404
-    for foreign in (theirs, at_outlet):
-        url = f"{shop.admin}/orders/{foreign['id']}"
-        assert (await api.get(url, headers=staff)).status_code == 404
-        assert (await move(api, shop, foreign["id"], "confirmed", staff)).status_code == 404
-        assert (await api.post(f"{url}/payment-received", headers=staff)).status_code == 404
-        assert (await api.post(f"{url}/refunded", headers=as_user(shop.owner))).status_code == 404
-        assert (await order_row(db_session, foreign["id"])).status is S.PLACED
-
-    # The owner of two outlets sees each outlet's orders separately.
-    owner = as_user(other.owner)
-    assert [
-        row["id"] for row in (await api.get(f"{other.admin}/orders", headers=owner)).json()["items"]
-    ] == [theirs["id"]]
-    assert (
-        await api.get(f"{other.admin}/orders/{at_outlet['id']}", headers=owner)
-    ).status_code == 404
-    assert (
-        await api.get(f"{outlet.admin}/orders/{at_outlet['id']}", headers=owner)
-    ).status_code == 200
+    assert (await api.get(f"{shop.admin}/orders", headers=customer)).status_code == 403
+    assert (await api.get(url, headers=customer)).status_code == 403
+    assert (await move(api, shop, order["id"], "confirmed", customer)).status_code == 403
+    assert (await api.post(f"{url}/payment-received", headers=customer)).status_code == 403
+    assert (await order_row(db_session, order["id"])).status is S.PLACED
 
 
 async def test_who_may_do_what_with_orders(api: AsyncClient, db_session: AsyncSession) -> None:
@@ -210,7 +187,7 @@ async def test_who_may_do_what_with_orders(api: AsyncClient, db_session: AsyncSe
     url = f"{shop.admin}/orders"
 
     assert (await api.get(url)).status_code == 401
-    # A customer is not staff anywhere: the admin side of the store does not exist for them.
+    # A customer is not staff anywhere: the admin side of the shop is closed to them.
     assert (await api.get(url, headers=as_user("asha"))).status_code == 404
     rider = who(RIDER)
     assert (await api.get(url, headers=rider)).status_code == 403
@@ -398,20 +375,17 @@ async def test_the_delivery_screen_shows_what_is_ready_to_go_out(
     api: AsyncClient, db_session: AsyncSession
 ) -> None:
     shop, salt = await a_shop(db_session)
-    other, sugar = await a_shop(db_session, "other-mart")
     waiting = await delivery_order(api, shop, salt, "asha")
     packed = await delivery_order(api, shop, salt, "bina")
     on_the_way = await delivery_order(api, shop, salt, "chitra")
     delivered = await delivery_order(api, shop, salt, "devi")
     long_ago = await delivery_order(api, shop, salt, "esha")
     pickup = await placed(api, shop, cart((salt, 1)), "fatima")
-    elsewhere = await delivery_order(api, other, sugar, "gita")
     await walk(api, shop, packed["id"], "confirmed", "packed")
     await walk(api, shop, on_the_way["id"], "confirmed", "packed", "out_for_delivery")
     await walk(api, shop, delivered["id"], "confirmed", "packed", "out_for_delivery", "completed")
     await walk(api, shop, long_ago["id"], "confirmed", "packed", "out_for_delivery", "completed")
     await walk(api, shop, pickup["id"], "confirmed", "packed")
-    await walk(api, other, elsewhere["id"], "confirmed", "packed")
     await walk(api, shop, waiting["id"], "confirmed")
     await db_session.execute(
         update(Order)
@@ -432,11 +406,9 @@ async def test_the_delivery_screen_shows_what_is_ready_to_go_out(
     assert first["address"]["line1"] == "12 Station Road"
     assert first["customer_phone"] == "9876543210"
     assert [line["name"] for line in first["items"]] == ["Tata Salt"]
-    # Shop staff can use the screen too; other stores' riders and customers cannot.
+    # Shop staff can use the screen too; customers cannot.
     assert (await api.get(f"{shop.admin}/deliveries", headers=who(STAFF))).status_code == 200
-    assert (
-        await api.get(f"{shop.admin}/deliveries", headers=who(RIDER, "other-mart"))
-    ).status_code == 404
+    assert (await api.get(f"{shop.admin}/deliveries", headers=as_user("gita"))).status_code == 403
     assert (await api.get(f"{shop.admin}/deliveries")).status_code == 401
 
     async def act(order: dict[str, Any], action: str = "out_for_delivery") -> int:
@@ -446,7 +418,7 @@ async def test_the_delivery_screen_shows_what_is_ready_to_go_out(
         return answer.status_code
 
     # What is not on the screen cannot be acted on.
-    for hidden in (waiting, long_ago, pickup, elsewhere):
+    for hidden in (waiting, long_ago, pickup):
         before = (await order_row(db_session, hidden["id"])).status
         assert await act(hidden) == 404
         assert await act(hidden, "delivered") == 404

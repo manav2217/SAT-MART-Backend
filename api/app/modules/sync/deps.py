@@ -1,4 +1,4 @@
-"""Dependency that answers "which store's sync agent is calling?"."""
+"""Dependency that checks the sync agent's key."""
 
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -11,7 +11,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.db import get_session
 from app.core.errors import AppError
-from app.core.logging import tenant_id_var
 from app.modules.sync import keys, repository
 
 _bearer = HTTPBearer(
@@ -24,8 +23,6 @@ _LAST_USED_RESOLUTION = timedelta(minutes=1)
 
 @dataclass(frozen=True)
 class AgentContext:
-    tenant_id: UUID
-    store_id: UUID
     key_id: UUID
 
 
@@ -57,10 +54,7 @@ async def get_agent_context(
     if agent_key.last_used_at is None or now - agent_key.last_used_at > _LAST_USED_RESOLUTION:
         agent_key.last_used_at = now
 
-    tenant_id_var.set(str(agent_key.tenant_id))
-    return AgentContext(
-        tenant_id=agent_key.tenant_id, store_id=agent_key.store_id, key_id=agent_key.id
-    )
+    return AgentContext(key_id=agent_key.id)
 
 
 Agent = Annotated[AgentContext, Depends(get_agent_context)]

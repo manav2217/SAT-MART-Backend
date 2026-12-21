@@ -8,11 +8,7 @@ from app.core.ids import uuid7
 
 
 class User(TimestampMixin, Base):
-    """A person. Global: not owned by any tenant.
-
-    The same user can be a customer of several stores and staff at one; what
-    they may do in a store comes from their membership there.
-    """
+    """A person: a customer, and staff too if they have a membership."""
 
     __tablename__ = "users"
 

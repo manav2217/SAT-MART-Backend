@@ -1,6 +1,6 @@
 """Where uploaded images are kept.
 
-The rest of the API only knows image *paths* ("<tenant>/<store>/<id>.jpg").
+The rest of the API only knows image *paths* ("catalogue/<id>.jpg").
 This module saves the bytes and turns a path into a public URL, so the image
 host can change without touching stored data.
 """

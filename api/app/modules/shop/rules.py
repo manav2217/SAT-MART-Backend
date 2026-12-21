@@ -1,15 +1,16 @@
-"""A store's ordering rules, with defaults for a store that has not set any."""
+"""The shop's name and ordering rules, with defaults until they are set."""
 
 from dataclasses import dataclass, field
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.modules.tenancy.context import StoreScope
-from app.modules.tenancy.models import StoreSettings
+from app.modules.shop.models import SHOP_ROW, ShopSettings
 
 
 @dataclass(frozen=True)
-class StoreRules:
+class ShopRules:
+    name: str = "SAT MART"
+    timezone: str = "Asia/Kolkata"
     phone: str | None = None
     address: str | None = None
     is_open: bool = True
@@ -33,25 +34,23 @@ class StoreRules:
         return not self.delivery_pincodes or pincode in self.delivery_pincodes
 
 
-FIELDS = tuple(StoreRules.__dataclass_fields__)
+FIELDS = tuple(ShopRules.__dataclass_fields__)
 
 
-async def get_rules(session: AsyncSession, scope: StoreScope) -> StoreRules:
-    row = await session.get(StoreSettings, scope.store_id)
-    if row is None or row.tenant_id != scope.tenant_id:
-        return StoreRules()
-    return StoreRules(**{name: getattr(row, name) for name in FIELDS})
-
-
-async def update_rules(
-    session: AsyncSession, scope: StoreScope, changes: dict[str, object]
-) -> StoreRules:
-    row = await session.get(StoreSettings, scope.store_id)
+async def get_rules(session: AsyncSession) -> ShopRules:
+    row = await session.get(ShopSettings, SHOP_ROW)
     if row is None:
-        row = StoreSettings(store_id=scope.store_id, tenant_id=scope.tenant_id)
+        return ShopRules()
+    return ShopRules(**{name: getattr(row, name) for name in FIELDS})
+
+
+async def update_rules(session: AsyncSession, changes: dict[str, object]) -> ShopRules:
+    row = await session.get(ShopSettings, SHOP_ROW)
+    if row is None:
+        row = ShopSettings(id=SHOP_ROW)
         session.add(row)
     for name, value in changes.items():
         setattr(row, name, value)
     await session.flush()
     await session.refresh(row)
-    return StoreRules(**{name: getattr(row, name) for name in FIELDS})
+    return ShopRules(**{name: getattr(row, name) for name in FIELDS})

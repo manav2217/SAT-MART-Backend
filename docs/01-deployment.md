@@ -18,7 +18,7 @@
 |---|---|---|
 | `satmart-api` | Cloud Run **service** | The API itself. Answers all web requests. Address: `https://satmart-api-92159823489.asia-south1.run.app` |
 | `satmart-migrate` | Cloud Run **job** | Runs the database migrations (`alembic upgrade head`). Runs on every deploy, before the new API goes live |
-| `satmart-cli` | Cloud Run **job** | Runs admin commands on demand, e.g. `create-tenant` |
+| `satmart-cli` | Cloud Run **job** | Runs admin commands on demand, e.g. `setup-shop` |
 | `satmart` | Artifact Registry | Stores the Docker images. Keeps the newest 10, deletes images older than 30 days |
 | `satmart-expire-orders` | Cloud Scheduler | Every 5 minutes: cancels online orders that were not paid in time |
 | `satmart-deliver-notifications` | Cloud Scheduler | Every minute: sends push notifications and retries failed ones |
@@ -66,6 +66,9 @@ Important details:
 - **Migrations run first, then the new code.** For a short time the old code
   runs on the new tables. So a migration must never break the old code. Rule:
   add a column first, use it in the next deploy, remove the old one later.
+  The one exception is the single-shop migration (`75333a4c0408`): it drops
+  the old store tables, so the old version fails for the minute or two of the
+  deploy ([details](../deploy/README.md#the-one-exception-the-single-shop-migration)).
 - **One deploy at a time.** A second deploy waits; a running one is never
   cancelled half way.
 - **Only `main` of this repository can deploy.** Pull requests, and forks with
@@ -85,7 +88,8 @@ Cloud Run keeps old versions (revisions). In Google Cloud Console > Cloud Run >
 revert the commit on `main` and let the pipeline deploy again.
 
 Be careful: rollback does not undo a migration. That is why every migration
-must work with the old code too.
+must work with the old code too. Once the single-shop migration has run, no
+revision from before it can be brought back: they need the tables it dropped.
 
 ## Where the secrets are
 

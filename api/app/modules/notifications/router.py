@@ -14,9 +14,8 @@ from app.core.db import get_session
 from app.core.errors import forbidden
 from app.modules.identity.deps import CurrentUser
 from app.modules.notifications.models import DeviceApp, DeviceToken, StaffNotice, StaffNoticeKind
-from app.modules.tenancy import repository as tenancy_repository
-from app.modules.tenancy.context import StoreContext, require
-from app.modules.tenancy.permissions import Permission
+from app.modules.shop.context import StaffContext, get_role, require
+from app.modules.shop.permissions import Permission
 
 router = APIRouter(tags=["notifications"])
 
@@ -45,9 +44,7 @@ async def register_device(user: CurrentUser, device: DeviceIn, session: Session)
     Taking a token over needs the token itself, which only the device (and this
     API) knows, and would only send the taker's own notifications to that phone.
     """
-    if device.app is DeviceApp.DASHBOARD and not await tenancy_repository.list_memberships_of_user(
-        session, user_id=user.id
-    ):
+    if device.app is DeviceApp.DASHBOARD and await get_role(session, user.id) is None:
         raise forbidden()
     statement = insert(DeviceToken).values(
         token=device.token, user_id=user.id, app=device.app, platform=device.platform
@@ -107,29 +104,23 @@ class MarkRead(BaseModel):
     ids: Annotated[list[UUID] | None, Field(max_length=200)] = None
 
 
-Reader = Annotated[StoreContext, Depends(require(Permission.ORDERS_READ))]
+Reader = Annotated[StaffContext, Depends(require(Permission.ORDERS_READ))]
 
 
-def _of_store(context: StoreContext):
-    return (StaffNotice.tenant_id == context.tenant_id) & (StaffNotice.store_id == context.store_id)
-
-
-@router.get("/admin/stores/{store_id}/notifications")
+@router.get("/admin/notifications")
 async def list_staff_notices(
-    context: Reader,
+    _: Reader,
     session: Session,
     limit: Annotated[int, Query(ge=1, le=100)] = 30,
     cursor: UUID | None = None,
 ) -> StaffNoticePage:
     """New orders, customer cancellations and refunds to make. Newest first."""
-    query = select(StaffNotice).where(_of_store(context))
+    query = select(StaffNotice)
     if cursor is not None:
         query = query.where(StaffNotice.id < cursor)
     rows = list(await session.scalars(query.order_by(StaffNotice.id.desc()).limit(limit + 1)))
     unread = await session.scalar(
-        select(func.count())
-        .select_from(StaffNotice)
-        .where(_of_store(context), StaffNotice.read_at.is_(None))
+        select(func.count()).select_from(StaffNotice).where(StaffNotice.read_at.is_(None))
     )
     return StaffNoticePage(
         items=[StaffNoticeOut.model_validate(row) for row in rows[:limit]],
@@ -138,13 +129,11 @@ async def list_staff_notices(
     )
 
 
-@router.post("/admin/stores/{store_id}/notifications/read", status_code=204)
-async def mark_staff_notices_read(context: Reader, data: MarkRead, session: Session) -> None:
-    """Marks notifications as read for the whole store's staff."""
+@router.post("/admin/notifications/read", status_code=204)
+async def mark_staff_notices_read(_: Reader, data: MarkRead, session: Session) -> None:
+    """Marks notifications as read for all staff."""
     statement = (
-        update(StaffNotice)
-        .where(_of_store(context), StaffNotice.read_at.is_(None))
-        .values(read_at=datetime.now(UTC))
+        update(StaffNotice).where(StaffNotice.read_at.is_(None)).values(read_at=datetime.now(UTC))
     )
     if data.ids is not None:
         statement = statement.where(StaffNotice.id.in_(data.ids))

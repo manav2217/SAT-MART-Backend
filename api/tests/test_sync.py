@@ -1,4 +1,4 @@
-"""The sync agent's API: its keys, a sync run from start to finish, and store isolation."""
+"""The sync agent's API: its keys and a sync run from start to finish."""
 
 from datetime import UTC, datetime
 from typing import Any
@@ -10,12 +10,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.ids import uuid7
 from app.modules.catalogue.models import Category, Item
+from app.modules.shop.permissions import Role
 from app.modules.sync import keys
 from app.modules.sync.models import AgentKey
-from app.modules.tenancy.models import Store
-from app.modules.tenancy.permissions import Role
 from tests.conftest import as_user
-from tests.helpers import Shop, add_member, add_store, as_agent, make_agent_key, make_shop
+from tests.helpers import Shop, add_member, as_agent, make_agent_key, make_shop
 
 SALT = {"external_id": "T1", "name": "Tata Salt", "price_paise": 2700, "mrp_paise": 2800}
 OIL = {"external_id": "T2", "name": "Fortune Oil", "price_paise": 14900, "mrp_paise": 17500}
@@ -59,7 +58,7 @@ async def agent_for(api: AsyncClient, session: AsyncSession, shop: Shop) -> Agen
 
 
 async def items_of(session: AsyncSession, shop: Shop) -> dict[str, Item]:
-    rows = await session.scalars(select(Item).where(Item.store_id == shop.store_id))
+    rows = await session.scalars(select(Item))
     found = {item.external_id or item.name: item for item in rows}
     for item in found.values():
         await session.refresh(item)
@@ -87,18 +86,14 @@ def test_text_that_is_not_shaped_like_a_key_has_no_prefix(text: str) -> None:
     assert keys.prefix_of(text) is None
 
 
-async def test_a_key_identifies_its_store(api: AsyncClient, db_session: AsyncSession) -> None:
+async def test_a_key_identifies_its_shop(api: AsyncClient, db_session: AsyncSession) -> None:
     shop = await make_shop(db_session, "sat-mart")
     key = await make_agent_key(db_session, shop)
 
     response = await api.get("/v1/agent/whoami", headers=as_agent(key))
 
     assert response.status_code == 200
-    assert response.json() == {
-        "tenant_id": str(shop.tenant_id),
-        "store_id": str(shop.store_id),
-        "store_name": "Sat-Mart",
-    }
+    assert response.json() == {"shop_name": "SAT MART"}
     stored = await db_session.scalar(select(AgentKey))
     assert stored is not None
     assert key not in (stored.key_hash, stored.prefix)
@@ -133,27 +128,15 @@ async def test_an_agent_key_is_not_a_staff_login(
 
     response = await api.get(f"{shop.admin}/items", headers=as_agent(key))
 
-    assert response.status_code == 404
+    assert response.status_code == 403
 
 
-async def test_a_key_stops_working_when_revoked_or_when_the_store_is_closed(
-    api: AsyncClient, db_session: AsyncSession
-) -> None:
+async def test_a_key_stops_working_when_revoked(api: AsyncClient, db_session: AsyncSession) -> None:
     shop = await make_shop(db_session, "sat-mart")
-    closed = await make_shop(db_session, "closed-shop")
     revoked_key = await make_agent_key(db_session, shop)
-    closed_key = await make_agent_key(db_session, closed)
-    await db_session.execute(
-        update(AgentKey)
-        .where(AgentKey.store_id == shop.store_id)
-        .values(revoked_at=datetime.now(UTC))
-    )
-    await db_session.execute(
-        update(Store).where(Store.id == closed.store_id).values(is_active=False)
-    )
+    await db_session.execute(update(AgentKey).values(revoked_at=datetime.now(UTC)))
 
     assert (await api.get("/v1/agent/whoami", headers=as_agent(revoked_key))).status_code == 401
-    assert (await api.get("/v1/agent/whoami", headers=as_agent(closed_key))).status_code == 401
 
 
 async def test_an_owner_creates_lists_and_revokes_keys(
@@ -182,7 +165,7 @@ async def test_an_owner_creates_lists_and_revokes_keys(
     assert after.json()[0]["revoked_at"] is not None
 
 
-async def test_a_store_has_a_limited_number_of_working_keys(
+async def test_the_shop_has_a_limited_number_of_working_keys(
     api: AsyncClient, db_session: AsyncSession
 ) -> None:
     shop = await make_shop(db_session, "sat-mart")
@@ -208,21 +191,6 @@ async def test_only_an_owner_manages_keys(
     assert (
         await api.post(f"{shop.admin}/agent-keys", json={"name": "x"}, headers=headers)
     ).status_code == 403
-
-
-async def test_an_owner_cannot_touch_another_shops_keys(
-    api: AsyncClient, db_session: AsyncSession
-) -> None:
-    mine = await make_shop(db_session, "sat-mart")
-    other = await make_shop(db_session, "other-shop")
-    their_key = await make_agent_key(db_session, other)
-    stored = await db_session.scalar(select(AgentKey).where(AgentKey.store_id == other.store_id))
-    assert stored is not None
-
-    response = await api.delete(f"{mine.admin}/agent-keys/{stored.id}", headers=as_user(mine.owner))
-
-    assert response.status_code == 404
-    assert (await api.get("/v1/agent/whoami", headers=as_agent(their_key))).status_code == 200
 
 
 # --- a sync run -------------------------------------------------------------
@@ -264,10 +232,10 @@ async def test_a_second_sync_updates_prices_and_keeps_what_the_shop_set(
     agent = await agent_for(api, db_session, shop)
     await agent.sync(SALT | {"category": "Kirana"})
     salt = (await items_of(db_session, shop))["T1"]
-    staples = Category(tenant_id=shop.tenant_id, store_id=shop.store_id, name="Staples")
+    staples = Category(name="Staples")
     db_session.add(staples)
     await db_session.flush()
-    image = f"{shop.tenant_id}/{shop.store_id}/salt.jpg"
+    image = "catalogue/salt.jpg"
     patched = await api.patch(
         f"{shop.admin}/items/{salt.id}",
         json={
@@ -549,87 +517,28 @@ async def test_starting_a_run_closes_one_left_open(
     assert sorted(run["status"] for run in runs) == ["error", "ok"]
 
 
-# --- isolation --------------------------------------------------------------
+# --- unknown runs -----------------------------------------------------------
 
 
-async def test_one_stores_sync_never_touches_another_store(
-    api: AsyncClient, db_session: AsyncSession
-) -> None:
-    mine = await make_shop(db_session, "sat-mart")
-    other = await make_shop(db_session, "other-shop")
-    my_agent = await agent_for(api, db_session, mine)
-    their_agent = await agent_for(api, db_session, other)
-    # Both shops use the same item code and the same category name.
-    await their_agent.sync(SALT | {"category": "Kirana", "price_paise": 9900}, OIL)
-
-    run = await my_agent.sync(SALT | {"category": "Kirana"})
-
-    assert (run["items_created"], run["items_discontinued"]) == (1, 0)
-    theirs = await items_of(db_session, other)
-    assert theirs["T1"].price_paise == 9900
-    assert theirs["T2"].discontinued is False
-    assert len(list(await db_session.scalars(select(Category)))) == 2
-    assert (await items_of(db_session, mine))["T1"].price_paise == 2700
-
-
-async def test_an_agent_cannot_use_another_stores_run(
-    api: AsyncClient, db_session: AsyncSession
-) -> None:
-    mine = await make_shop(db_session, "sat-mart")
-    other = await make_shop(db_session, "other-shop")
-    my_agent = await agent_for(api, db_session, mine)
-    their_agent = await agent_for(api, db_session, other)
-    their_run = await their_agent.start()
+async def test_an_unknown_run_is_not_found(api: AsyncClient, db_session: AsyncSession) -> None:
+    shop = await make_shop(db_session, "sat-mart")
+    agent = await agent_for(api, db_session, shop)
 
     for path, body in (("items", {"items": [SALT]}), ("complete", {}), ("fail", {"message": "x"})):
         response = await api.post(
-            f"/v1/agent/sync-runs/{their_run}/{path}", json=body, headers=my_agent.headers
+            f"/v1/agent/sync-runs/{uuid7()}/{path}", json=body, headers=agent.headers
         )
         assert response.status_code == 404
         assert response.json()["code"] == "sync_run.not_found"
-    assert (
-        await api.post(f"/v1/agent/sync-runs/{uuid7()}/complete", json={}, headers=my_agent.headers)
-    ).status_code == 404
-    assert await items_of(db_session, other) == {}
-
-
-async def test_two_outlets_of_one_business_sync_separately(
-    api: AsyncClient, db_session: AsyncSession
-) -> None:
-    main = await make_shop(db_session, "sat-mart")
-    branch = await add_store(db_session, main, "sat-mart-branch")
-    main_agent = await agent_for(api, db_session, main)
-    branch_agent = await agent_for(api, db_session, branch)
-    await branch_agent.sync(SALT | {"price_paise": 9900}, OIL)
-    branch_run = await branch_agent.start()
-
-    run = await main_agent.sync(SALT)
-
-    # The branch's items are not hidden, and its open run is not closed or usable.
-    assert run["items_discontinued"] == 0
-    assert (await items_of(db_session, branch))["T2"].discontinued is False
-    assert (await items_of(db_session, branch))["T1"].price_paise == 9900
-    stolen = await api.post(
-        f"/v1/agent/sync-runs/{branch_run}/items",
-        json={"items": [SALT]},
-        headers=main_agent.headers,
-    )
-    assert stolen.status_code == 404
-    assert (await branch_agent.complete(branch_run))["status"] == "ok"
-    history = await api.get(f"{main.admin}/sync-runs", headers=as_user(main.owner))
-    assert len(history.json()) == 1
+    assert await items_of(db_session, shop) == {}
 
 
 # --- run history ------------------------------------------------------------
 
 
-async def test_staff_see_their_own_stores_run_history(
-    api: AsyncClient, db_session: AsyncSession
-) -> None:
+async def test_staff_see_the_run_history(api: AsyncClient, db_session: AsyncSession) -> None:
     mine = await make_shop(db_session, "sat-mart")
-    other = await make_shop(db_session, "other-shop")
     await (await agent_for(api, db_session, mine)).sync(SALT)
-    await (await agent_for(api, db_session, other)).sync(SALT, OIL)
     await add_member(db_session, mine, "staff", Role.STAFF)
     await add_member(db_session, mine, "rider", Role.DELIVERY)
 

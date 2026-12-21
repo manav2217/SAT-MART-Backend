@@ -129,8 +129,6 @@ async def start_payment(
         return _checkout(gateway, existing, user)
 
     payment = Payment(
-        tenant_id=order.tenant_id,
-        store_id=order.store_id,
         order_id=order.id,
         provider_order_id=created.id,
         amount_paise=order.total_paise,

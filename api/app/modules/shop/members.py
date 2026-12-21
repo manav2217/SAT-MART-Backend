@@ -1,4 +1,4 @@
-"""Who works at a store: changing roles, removing people, inviting new ones.
+"""Who works at the shop: changing roles, removing people, inviting new ones.
 
 New staff are invited by email address. They sign in with the identity
 provider under that address and accept; the API never creates logins or
@@ -23,14 +23,15 @@ from app.core.db import get_session
 from app.core.errors import AppError, conflict, not_found
 from app.modules.identity.deps import CurrentUser
 from app.modules.identity.models import User
-from app.modules.tenancy.context import StoreContext, require
-from app.modules.tenancy.models import Invitation, Membership, Store, Tenant
-from app.modules.tenancy.permissions import Permission, Role
+from app.modules.shop import rules
+from app.modules.shop.context import StaffContext, require
+from app.modules.shop.models import Invitation, Membership
+from app.modules.shop.permissions import Permission, Role
 
-router = APIRouter(tags=["tenancy"])
+router = APIRouter(tags=["shop"])
 
 Session = Annotated[AsyncSession, Depends(get_session, scope="function")]
-Manager = Annotated[StoreContext, Depends(require(Permission.MEMBERS_MANAGE))]
+Manager = Annotated[StaffContext, Depends(require(Permission.MEMBERS_MANAGE))]
 
 INVITATION_LASTS = timedelta(days=14)
 MAX_PENDING_INVITATIONS = 50
@@ -47,12 +48,11 @@ class MemberOut(BaseModel):
     role: Role
 
 
-async def _lock_member(session: AsyncSession, context: StoreContext, user_id: UUID) -> Membership:
-    """Locks all of the store's memberships, so two changes at once cannot
-    together leave the store without an owner."""
+async def _lock_member(session: AsyncSession, context: StaffContext, user_id: UUID) -> Membership:
+    """Locks all memberships, so two changes at once cannot together leave
+    the shop without an owner."""
     members = await session.scalars(
         select(Membership)
-        .where(Membership.tenant_id == context.tenant_id, Membership.store_id == context.store_id)
         .order_by(Membership.id)
         .with_for_update()
         .execution_options(populate_existing=True)
@@ -65,12 +65,12 @@ async def _lock_member(session: AsyncSession, context: StoreContext, user_id: UU
         raise conflict("member.cannot_change_self", "You cannot change your own access")
     owners = [row for row in rows if row.role is Role.OWNER]
     if target.role is Role.OWNER and len(owners) == 1:
-        raise conflict("member.last_owner", "A store needs at least one owner")
+        raise conflict("member.last_owner", "The shop needs at least one owner")
     return target
 
 
 async def change_role(
-    session: AsyncSession, context: StoreContext, user_id: UUID, role: Role
+    session: AsyncSession, context: StaffContext, user_id: UUID, role: Role
 ) -> Membership:
     target = await _lock_member(session, context, user_id)
     target.role = role
@@ -78,12 +78,12 @@ async def change_role(
     return target
 
 
-async def remove_member(session: AsyncSession, context: StoreContext, user_id: UUID) -> None:
+async def remove_member(session: AsyncSession, context: StaffContext, user_id: UUID) -> None:
     await session.delete(await _lock_member(session, context, user_id))
     await session.flush()
 
 
-@router.patch("/admin/stores/{store_id}/members/{user_id}")
+@router.patch("/admin/members/{user_id}")
 async def change_member_role(
     context: Manager, user_id: UUID, change: RoleChange, session: Session
 ) -> MemberOut:
@@ -91,9 +91,9 @@ async def change_member_role(
     return MemberOut(user_id=member.user_id, role=member.role)
 
 
-@router.delete("/admin/stores/{store_id}/members/{user_id}", status_code=204)
-async def remove_store_member(context: Manager, user_id: UUID, session: Session) -> None:
-    """Takes away the person's access to this store. Their login is not touched."""
+@router.delete("/admin/members/{user_id}", status_code=204)
+async def remove_staff_member(context: Manager, user_id: UUID, session: Session) -> None:
+    """Takes away the person's staff access. Their login is not touched."""
     await remove_member(session, context, user_id)
 
 
@@ -133,14 +133,12 @@ class AcceptIn(BaseModel):
 
 class MyInvitation(BaseModel):
     id: UUID
-    store_id: UUID
-    store_name: str
+    shop_name: str
     role: Role
     expires_at: datetime
 
 
 class AcceptedInvitation(BaseModel):
-    store_id: UUID
     role: Role
 
 
@@ -156,11 +154,7 @@ def _pending() -> ColumnElement[bool]:
     )
 
 
-def _of_store(context: StoreContext) -> ColumnElement[bool]:
-    return and_(Invitation.tenant_id == context.tenant_id, Invitation.store_id == context.store_id)
-
-
-@router.post("/admin/stores/{store_id}/invitations", status_code=201)
+@router.post("/admin/invitations", status_code=201)
 async def invite(
     context: Manager,
     data: InvitationIn,
@@ -176,22 +170,16 @@ async def invite(
     already_member = await session.scalar(
         select(Membership.id)
         .join(User, User.id == Membership.user_id)
-        .where(
-            Membership.tenant_id == context.tenant_id,
-            Membership.store_id == context.store_id,
-            func.lower(User.email) == data.email,
-        )
+        .where(func.lower(User.email) == data.email)
     )
     if already_member is not None:
-        raise conflict("member.exists", "That person already works at this store")
+        raise conflict("member.exists", "That person already works at the shop")
     await session.execute(
         update(Invitation)
-        .where(_of_store(context), _pending(), Invitation.email == data.email)
+        .where(_pending(), Invitation.email == data.email)
         .values(revoked_at=func.now())
     )
-    waiting = await session.scalar(
-        select(func.count()).select_from(Invitation).where(_of_store(context), _pending())
-    )
+    waiting = await session.scalar(select(func.count()).select_from(Invitation).where(_pending()))
     if (waiting or 0) >= MAX_PENDING_INVITATIONS:
         raise AppError(
             409,
@@ -202,8 +190,6 @@ async def invite(
     code = secrets.token_urlsafe(12)
     invitation = Invitation(
         code_hash=_hash_code(code),
-        tenant_id=context.tenant_id,
-        store_id=context.store_id,
         email=data.email,
         role=data.role,
         invited_by=context.user_id,
@@ -220,20 +206,20 @@ async def invite(
     )
 
 
-@router.get("/admin/stores/{store_id}/invitations")
-async def list_invitations(context: Manager, session: Session) -> list[InvitationOut]:
+@router.get("/admin/invitations")
+async def list_invitations(_: Manager, session: Session) -> list[InvitationOut]:
     """Invitations that are still waiting to be accepted."""
     rows = await session.scalars(
-        select(Invitation).where(_of_store(context), _pending()).order_by(Invitation.id.desc())
+        select(Invitation).where(_pending()).order_by(Invitation.id.desc())
     )
     return [InvitationOut.model_validate(row) for row in rows]
 
 
-@router.delete("/admin/stores/{store_id}/invitations/{invitation_id}", status_code=204)
-async def cancel_invitation(context: Manager, invitation_id: UUID, session: Session) -> None:
+@router.delete("/admin/invitations/{invitation_id}", status_code=204)
+async def cancel_invitation(_: Manager, invitation_id: UUID, session: Session) -> None:
     cancelled = await session.execute(
         update(Invitation)
-        .where(_of_store(context), _pending(), Invitation.id == invitation_id)
+        .where(_pending(), Invitation.id == invitation_id)
         .values(revoked_at=func.now())
         .returning(Invitation.id)
     )
@@ -247,25 +233,21 @@ def _for_me(user: User) -> ColumnElement[bool]:
 
 @router.get("/me/invitations")
 async def list_my_invitations(user: CurrentUser, session: Session) -> list[MyInvitation]:
-    """Stores that have invited the signed-in user's email address."""
+    """Invitations waiting for the signed-in user's email address."""
     if not user.email:
         return []
-    rows = await session.execute(
-        select(Invitation, Store)
-        .join(Store, Store.id == Invitation.store_id)
-        .join(Tenant, Tenant.id == Invitation.tenant_id)
-        .where(_for_me(user), Store.is_active, Tenant.is_active)
-        .order_by(Invitation.id.desc())
+    rows = await session.scalars(
+        select(Invitation).where(_for_me(user)).order_by(Invitation.id.desc())
     )
+    shop_name = (await rules.get_rules(session)).name
     return [
         MyInvitation(
             id=invitation.id,
-            store_id=store.id,
-            store_name=store.name,
+            shop_name=shop_name,
             role=invitation.role,
             expires_at=invitation.expires_at,
         )
-        for invitation, store in rows.all()
+        for invitation in rows
     ]
 
 
@@ -273,7 +255,7 @@ async def list_my_invitations(user: CurrentUser, session: Session) -> list[MyInv
 async def accept_invitation(
     user: CurrentUser, invitation_id: UUID, data: AcceptIn, session: Session
 ) -> AcceptedInvitation:
-    """Joins the store with the role that was offered, given the invitation's code."""
+    """Joins the shop's staff with the role that was offered, given the invitation's code."""
     invitation = (
         await session.scalar(
             select(Invitation)
@@ -296,19 +278,10 @@ async def accept_invitation(
             "Use the code or link from the person who invited you.",
         )
     invitation.accepted_at = datetime.now(UTC)
-    membership = await session.scalar(
-        select(Membership).where(
-            Membership.store_id == invitation.store_id, Membership.user_id == user.id
-        )
-    )
+    membership = await session.scalar(select(Membership).where(Membership.user_id == user.id))
     if membership is None:
-        membership = Membership(
-            tenant_id=invitation.tenant_id,
-            store_id=invitation.store_id,
-            user_id=user.id,
-            role=invitation.role,
-        )
+        membership = Membership(user_id=user.id, role=invitation.role)
         session.add(membership)
     # Someone who already works there keeps the role they have.
     await session.flush()
-    return AcceptedInvitation(store_id=membership.store_id, role=membership.role)
+    return AcceptedInvitation(role=membership.role)

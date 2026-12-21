@@ -25,9 +25,9 @@ from app.modules.orders.models import (
     PaymentStatus,
 )
 from app.modules.payments.gateway import get_payment_gateway
-from app.modules.tenancy.models import StoreSettings
+from app.modules.shop import rules
 from tests.conftest import as_user
-from tests.helpers import Shop, add_item, add_store, as_agent, make_agent_key, make_shop
+from tests.helpers import Shop, add_item, as_agent, make_agent_key, make_shop
 from tests.test_storefront import HOME
 
 CUSTOMER = "asha"
@@ -48,7 +48,7 @@ def cart(*lines: tuple[Item, str | int], **extra: Any) -> dict[str, Any]:
 
 
 async def place(api: AsyncClient, shop: Shop, body: dict[str, Any], who: str = CUSTOMER) -> Any:
-    return await api.post(f"{shop.public}/orders", json=body, headers=as_user(who) | key())
+    return await api.post("/v1/orders", json=body, headers=as_user(who) | key())
 
 
 async def placed(api: AsyncClient, shop: Shop, body: dict[str, Any], who: str = CUSTOMER) -> Any:
@@ -58,8 +58,7 @@ async def placed(api: AsyncClient, shop: Shop, body: dict[str, Any], who: str = 
 
 
 async def set_rules(session: AsyncSession, shop: Shop, **values: Any) -> None:
-    session.add(StoreSettings(store_id=shop.store_id, tenant_id=shop.tenant_id, **values))
-    await session.flush()
+    await rules.update_rules(session, values)
 
 
 async def reserved(session: AsyncSession, item: Item) -> Decimal:
@@ -187,20 +186,14 @@ async def test_the_same_item_twice_in_a_cart_is_one_line(
     assert too_many.json()["code"] == "order.out_of_stock"
 
 
-async def test_order_numbers_count_up_per_store(api: AsyncClient, db_session: AsyncSession) -> None:
-    main = await make_shop(db_session, "sat-mart")
-    branch = await add_store(db_session, main, "sat-mart-branch")
-    other = await make_shop(db_session, "other-shop")
-    items = {
-        shop.store_id: await add_item(db_session, shop, "Salt", stock=50)
-        for shop in (main, branch, other)
-    }
+async def test_order_numbers_count_up(api: AsyncClient, db_session: AsyncSession) -> None:
+    shop = await make_shop(db_session, "sat-mart")
+    salt = await add_item(db_session, shop, "Salt", stock=50)
 
-    async def number(shop: Shop) -> int:
-        return (await placed(api, shop, cart((items[shop.store_id], 1))))["order_no"]
+    async def number(who: str) -> int:
+        return (await placed(api, shop, cart((salt, 1)), who=who))["order_no"]
 
-    assert [await number(main), await number(main), await number(branch)] == [1001, 1002, 1001]
-    assert [await number(other), await number(main)] == [1001, 1003]
+    assert [await number("asha"), await number("asha"), await number("bina")] == [1001, 1002, 1003]
 
 
 async def test_delivery_charges_a_fee_unless_the_order_is_large_enough(
@@ -226,7 +219,7 @@ async def test_placing_an_order_needs_a_login(api: AsyncClient, db_session: Asyn
     shop = await make_shop(db_session, "sat-mart")
     salt = await add_item(db_session, shop, "Tata Salt")
 
-    response = await api.post(f"{shop.public}/orders", json=cart((salt, 1)), headers=key())
+    response = await api.post("/v1/orders", json=cart((salt, 1)), headers=key())
 
     assert response.status_code == 401
     assert await reserved(db_session, salt) == 0
@@ -238,7 +231,7 @@ async def test_placing_an_order_needs_a_login(api: AsyncClient, db_session: Asyn
 @pytest.mark.parametrize(
     ("rules", "change", "code"),
     [
-        ({"is_open": False}, {}, "store.closed"),
+        ({"is_open": False}, {}, "shop.closed"),
         ({"pickup_enabled": False}, {}, "order.pickup_unavailable"),
         ({"delivery_enabled": False}, {"fulfillment": "delivery"}, "order.delivery_unavailable"),
         ({"cod_enabled": False}, {}, "order.cod_unavailable"),
@@ -251,7 +244,7 @@ async def test_placing_an_order_needs_a_login(api: AsyncClient, db_session: Asyn
         ({}, {"expected_total_paise": 999}, "order.price_changed"),
     ],
 )
-async def test_an_order_the_store_does_not_accept_is_refused(
+async def test_an_order_the_shop_does_not_accept_is_refused(
     api: AsyncClient,
     db_session: AsyncSession,
     rules: dict[str, Any],
@@ -325,15 +318,11 @@ async def test_an_item_that_is_not_on_sale_cannot_be_ordered(
     api: AsyncClient, db_session: AsyncSession
 ) -> None:
     shop = await make_shop(db_session, "sat-mart")
-    other = await make_shop(db_session, "other-shop")
-    branch = await add_store(db_session, shop, "sat-mart-branch")
     good = await add_item(db_session, shop, "Good")
     unavailable = [
         await add_item(db_session, shop, "Hidden", is_active=False),
         await add_item(db_session, shop, "Gone", discontinued=True),
         await add_item(db_session, shop, "No price yet", price_paise=0, mrp_paise=0),
-        await add_item(db_session, other, "Another shop's"),
-        await add_item(db_session, branch, "Another outlet's"),
     ]
 
     for item in unavailable:
@@ -390,13 +379,11 @@ async def test_a_cart_has_at_most_a_hundred_lines(
     assert response.status_code == 422
 
 
-async def test_a_customer_cannot_flood_a_store_with_orders(
+async def test_a_customer_cannot_flood_the_shop_with_orders(
     api: AsyncClient, db_session: AsyncSession
 ) -> None:
     shop = await make_shop(db_session, "sat-mart")
-    other = await make_shop(db_session, "other-shop")
     salt = await add_item(db_session, shop, "Tata Salt", stock=100)
-    theirs = await add_item(db_session, other, "Salt", stock=100)
     for _ in range(5):
         order = await placed(api, shop, cart((salt, 1)))
         # Cancelled, so the limit on open cash orders does not stop them first.
@@ -407,9 +394,8 @@ async def test_a_customer_cannot_flood_a_store_with_orders(
     assert sixth.status_code == 429
     assert sixth.json()["code"] == "order.too_many"
     assert await reserved(db_session, salt) == 0
-    # The limit is per customer and per store.
+    # The limit is per customer.
     assert (await place(api, shop, cart((salt, 1)), who="bina")).status_code == 201
-    assert (await place(api, other, cart((theirs, 1)))).status_code == 201
 
 
 async def test_a_customer_has_few_open_cash_orders(
@@ -514,12 +500,12 @@ async def test_a_retried_request_returns_the_same_order(
     headers = ME | {"Idempotency-Key": "checkout-7f3a9c21"}
     body = cart((salt, 2), notes="Ring the bell")
 
-    first = await api.post(f"{shop.public}/orders", json=body, headers=headers)
+    first = await api.post("/v1/orders", json=body, headers=headers)
     # The price changes and the stock runs out before the retry arrives.
     await db_session.execute(
         update(Item).where(Item.id == salt.id).values(price_paise=9900, stock=0)
     )
-    retry = await api.post(f"{shop.public}/orders", json=body, headers=headers)
+    retry = await api.post("/v1/orders", json=body, headers=headers)
 
     assert (first.status_code, retry.status_code) == (201, 200)
     assert retry.json() == first.json()
@@ -533,11 +519,11 @@ async def test_a_key_cannot_be_reused_for_a_different_order(
     shop = await make_shop(db_session, "sat-mart")
     salt = await add_item(db_session, shop, "Tata Salt", stock=50)
     headers = ME | {"Idempotency-Key": "checkout-7f3a9c21"}
-    await api.post(f"{shop.public}/orders", json=cart((salt, 2)), headers=headers)
+    await api.post("/v1/orders", json=cart((salt, 2)), headers=headers)
 
-    different = await api.post(f"{shop.public}/orders", json=cart((salt, 3)), headers=headers)
+    different = await api.post("/v1/orders", json=cart((salt, 3)), headers=headers)
     someone_else = await api.post(
-        f"{shop.public}/orders",
+        "/v1/orders",
         json=cart((salt, 3)),
         headers=as_user("bina") | {"Idempotency-Key": "checkout-7f3a9c21"},
     )
@@ -561,7 +547,7 @@ async def test_a_request_without_a_usable_key_is_refused(
         headers["Idempotency-Key"] = value.encode()
 
     response = await api.post(
-        f"{shop.public}/orders",
+        "/v1/orders",
         json=cart((salt, 1)),
         headers=list(headers.items()),  # pyright: ignore[reportArgumentType]
     )
@@ -577,17 +563,14 @@ async def test_a_customer_sees_only_their_own_orders(
     api: AsyncClient, db_session: AsyncSession
 ) -> None:
     shop = await make_shop(db_session, "sat-mart")
-    other = await make_shop(db_session, "other-shop")
     salt = await add_item(db_session, shop, "Tata Salt", stock=50)
-    theirs = await add_item(db_session, other, "Salt", stock=50)
     mine = [await placed(api, shop, cart((salt, 1))) for _ in range(3)]
-    elsewhere = await placed(api, other, cart((theirs, 1)))
+    # A customer may have only three open cash orders, so one is cancelled first.
+    await api.post(f"/v1/orders/{mine[0]['id']}/cancel", headers=ME)
+    mine.append(await placed(api, shop, cart((salt, 1))))
     not_mine = await placed(api, shop, cart((salt, 1)), who="bina")
 
     everything = (await api.get("/v1/orders", headers=ME)).json()
-    one_store = (
-        await api.get("/v1/orders", params={"store_id": str(shop.store_id)}, headers=ME)
-    ).json()
     page_one = (await api.get("/v1/orders", params={"limit": 3}, headers=ME)).json()
     page_two = (
         await api.get(
@@ -595,9 +578,8 @@ async def test_a_customer_sees_only_their_own_orders(
         )
     ).json()
 
-    newest_first = [elsewhere["id"], *[o["id"] for o in reversed(mine)]]
+    newest_first = [o["id"] for o in reversed(mine)]
     assert [o["id"] for o in everything["items"]] == newest_first
-    assert [o["id"] for o in one_store["items"]] == newest_first[1:]
     assert [o["id"] for o in page_one["items"] + page_two["items"]] == newest_first
     assert page_two["next_cursor"] is None
     assert "items" not in everything["items"][0]
@@ -607,7 +589,7 @@ async def test_a_customer_sees_only_their_own_orders(
         response = await method(f"/v1/orders/{not_mine['id']}{path}", headers=ME)
         assert response.status_code == 404
         assert response.json()["code"] == "order.not_found"
-    # The store's owner is not the customer; staff order screens come later.
+    # The shop's owner is not the customer; staff see orders under /admin.
     assert (
         await api.get(f"/v1/orders/{not_mine['id']}", headers=as_user(shop.owner))
     ).status_code == 404
@@ -618,7 +600,7 @@ async def test_a_customer_sees_only_their_own_orders(
 # --- cancelling -------------------------------------------------------------
 
 
-async def test_a_customer_cancels_before_the_store_starts(
+async def test_a_customer_cancels_before_the_shop_starts(
     api: AsyncClient, db_session: AsyncSession
 ) -> None:
     shop = await make_shop(db_session, "sat-mart")
@@ -837,7 +819,7 @@ def test_the_api_description_declares_both_answers_to_placing_an_order() -> None
     """A generated client refuses any status the description does not list."""
     from app.main import create_app
 
-    post = create_app().openapi()["paths"]["/v1/stores/{store_id}/orders"]["post"]
+    post = create_app().openapi()["paths"]["/v1/orders"]["post"]
 
     assert set(post["responses"]) >= {"200", "201"}
     for status in ("200", "201"):

@@ -18,6 +18,26 @@ Because migrations run before the new code is live, each migration must also
 work with the code still running: add a column first, use it in the next
 deploy, drop the old one later.
 
+### The one exception: the single-shop migration
+
+Migration `75333a4c0408_single_shop` (21 December 2026) breaks that rule on
+purpose. It turns the multi-store database into one shop: it copies the store's
+name, time zone and settings into `shop_settings`, then drops the `tenants`,
+`stores` and `store_settings` tables and every `tenant_id` / `store_id`
+column. The version running before it needs those, so:
+
+- **Between the migration job and the new version going live** (a minute or
+  two), the old version answers most requests with errors. Deploy it at a
+  quiet time.
+- **Rolling back to an older revision no longer works** after it has run: the
+  old code needs the dropped tables. Fix forward instead, or restore a backup.
+- It **refuses to run** if the database holds more than one store, and it
+  **cannot be undone** (`downgrade` stops with an error). Take a `pg_dump`
+  first ([step 11](#11-backups)) while the project has no daily backups.
+- After it, give the shop its owner once with `setup-shop` (see
+  [Running an operator command](#running-an-operator-command)) if no owner
+  carried over.
+
 ## One-time setup
 
 The whole launch, including the steps outside Google Cloud (Supabase,
@@ -448,17 +468,20 @@ restored is a guess.
 | A deploy failed | GitHub emails the person who pushed | GitHub > Settings > Notifications: keep "Actions" on |
 | A scheduled job failed (unpaid orders not expiring, pushes not sent) | Cloud Scheduler shows the last result per job | Look weekly; a log-based alert on `resource.type="cloud_scheduler_job" AND severity>=ERROR` sends it to you |
 | The shop PC stopped syncing | The dashboard's Sync screen lists every run | Look daily: the last run should be minutes old |
-| The apps hit errors | `GET /v1/admin/stores/{store_id}/app-errors` (owners; the dashboard has no screen for it yet) | Look weekly |
+| The apps hit errors | `GET /v1/admin/app-errors` (owners; the dashboard has no screen for it yet) | Look weekly |
 | A customer paid twice, or paid for a cancelled order | A notice in the dashboard's notifications | Refund it in Razorpay, then press "Refund made" on the order |
 
 ## Running an operator command
 
 ```bash
 gcloud run jobs execute satmart-cli --region="$REGION" --wait \
-  --args=create-tenant,--name,"SAT MART",--slug,sat-mart,--owner-subject,OWNER_SUPABASE_USER_ID
+  --args=-m,app.cli,setup-shop,--name,"SAT MART",--owner-subject,OWNER_SUPABASE_USER_ID
 gcloud logging read 'resource.type="cloud_run_job" AND resource.labels.job_name="satmart-cli"' \
   --freshness=15m --order=asc --format='value(textPayload)'
 ```
+
+`--args` replaces the job's whole argument list, so it always starts with
+`-m,app.cli,` followed by the command and its options.
 
 Do not create sync agent keys this way: the key would be printed into the
 logs. Create them in the dashboard's Sync screen instead.

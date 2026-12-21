@@ -14,24 +14,17 @@ from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.modules.catalogue.models import Item
-from app.modules.tenancy.context import StoreScope
 
 
-async def lock_items(
-    session: AsyncSession, scope: StoreScope, item_ids: Sequence[UUID]
-) -> dict[UUID, Item]:
-    """The store's items with these ids, locked until the transaction ends.
+async def lock_items(session: AsyncSession, item_ids: Sequence[UUID]) -> dict[UUID, Item]:
+    """The items with these ids, locked until the transaction ends.
 
     Rows are locked in id order, so two orders for the same items wait for each
-    other instead of deadlocking. Items of another store are simply not found.
+    other instead of deadlocking.
     """
     result = await session.scalars(
         select(Item)
-        .where(
-            Item.tenant_id == scope.tenant_id,
-            Item.store_id == scope.store_id,
-            Item.id.in_(item_ids),
-        )
+        .where(Item.id.in_(item_ids))
         .order_by(Item.id)
         .with_for_update()
         .execution_options(populate_existing=True)

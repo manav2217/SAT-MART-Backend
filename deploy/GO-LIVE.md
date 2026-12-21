@@ -88,9 +88,9 @@ See the [web README](https://github.com/manav2217/SAT-MART-WebApp#deploy):
 
 ## 7. The shop
 
-- [ ] The business and its first store created with the `create-tenant`
-      operator command, the owner signed in on the dashboard.
-- [ ] Store settings filled in: opening, delivery area pincodes, fees,
+- [ ] The shop set up with the `setup-shop` operator command (name and
+      owner), the owner signed in on the dashboard.
+- [ ] Shop settings filled in: name, opening, delivery area pincodes, fees,
       minimum order, payment methods, payment window.
 - [ ] An agent key made in the dashboard's Sync screen (never with the
       operator command: it would land in the logs).
@@ -108,8 +108,8 @@ See the [web README](https://github.com/manav2217/SAT-MART-WebApp#deploy):
 
 See the [mobile README](https://github.com/manav2217/SAT-MART-Mobile-App#release):
 
-- [ ] `config/env.json` with the production API address, store id, Supabase
-      URL and publishable key.
+- [ ] `config/env.json` with the production API address, Supabase URL and
+      publishable key.
 - [ ] Firebase files in place (`google-services.json`,
       `GoogleService-Info.plist`), and `FCM_SERVICE_ACCOUNT` set on the API.
 - [ ] Upload key made and kept safe (two places); `android/key.properties` filled in.

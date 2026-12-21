@@ -47,7 +47,7 @@ class Settings(BaseSettings):
     supabase_url: str | None = None
     supabase_service_key: SecretStr | None = None
 
-    # Online payments (Razorpay). Leave unset and shops can only take cash.
+    # Online payments (Razorpay). Leave unset and the shop can only take cash.
     razorpay_key_id: str | None = None
     razorpay_key_secret: SecretStr | None = None
     # Signs the webhook Razorpay calls. Set it in Razorpay's webhook settings too.

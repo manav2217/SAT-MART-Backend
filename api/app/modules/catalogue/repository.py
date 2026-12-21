@@ -1,4 +1,4 @@
-"""Queries for catalogue tables. Every function takes the store scope it acts in."""
+"""Queries for catalogue tables."""
 
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -9,51 +9,31 @@ from sqlalchemy import ColumnElement, and_, delete, func, or_, select, tuple_, u
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.modules.catalogue.models import Banner, Category, Item, ItemSource
-from app.modules.tenancy.context import StoreScope
-
-
-def _in_store[T: (Category, Item, Banner)](
-    model: type[T], scope: StoreScope
-) -> ColumnElement[bool]:
-    return and_(model.tenant_id == scope.tenant_id, model.store_id == scope.store_id)
-
 
 # --- categories -------------------------------------------------------------
 
 
-async def list_categories(
-    session: AsyncSession, scope: StoreScope, *, only_active: bool
-) -> Sequence[Category]:
-    query = select(Category).where(_in_store(Category, scope))
+async def list_categories(session: AsyncSession, *, only_active: bool) -> Sequence[Category]:
+    query = select(Category)
     if only_active:
         query = query.where(Category.is_active)
     result = await session.scalars(query.order_by(Category.sort_order, Category.name, Category.id))
     return result.all()
 
 
-async def get_category(
-    session: AsyncSession, scope: StoreScope, category_id: UUID
-) -> Category | None:
-    return await session.scalar(
-        select(Category).where(_in_store(Category, scope), Category.id == category_id)
-    )
+async def get_category(session: AsyncSession, category_id: UUID) -> Category | None:
+    return await session.scalar(select(Category).where(Category.id == category_id))
 
 
-async def delete_category(session: AsyncSession, scope: StoreScope, category: Category) -> None:
+async def delete_category(session: AsyncSession, category: Category) -> None:
     """Items and banners of the category stay; they just lose their category."""
     await session.execute(
-        update(Item)
-        .where(_in_store(Item, scope), Item.category_id == category.id)
-        .values(category_id=None)
+        update(Item).where(Item.category_id == category.id).values(category_id=None)
     )
     await session.execute(
-        update(Banner)
-        .where(_in_store(Banner, scope), Banner.category_id == category.id)
-        .values(category_id=None)
+        update(Banner).where(Banner.category_id == category.id).values(category_id=None)
     )
-    await session.execute(
-        delete(Category).where(_in_store(Category, scope), Category.id == category.id)
-    )
+    await session.execute(delete(Category).where(Category.id == category.id))
 
 
 # --- items ------------------------------------------------------------------
@@ -93,8 +73,8 @@ def on_sale() -> ColumnElement[bool]:
     return and_(Item.is_active.is_(True), ~Item.discontinued, Item.price_paise > 0)
 
 
-def _matching(scope: StoreScope, filters: ItemFilter) -> list[ColumnElement[bool]]:
-    conditions: list[ColumnElement[bool]] = [_in_store(Item, scope)]
+def _matching(filters: ItemFilter) -> list[ColumnElement[bool]]:
+    conditions: list[ColumnElement[bool]] = []
     if filters.only_visible:
         conditions.append(on_sale())
     if filters.is_active is not None:
@@ -119,7 +99,6 @@ def _matching(scope: StoreScope, filters: ItemFilter) -> list[ColumnElement[bool
 
 async def list_items(
     session: AsyncSession,
-    scope: StoreScope,
     filters: ItemFilter,
     *,
     after: After | None,
@@ -127,7 +106,7 @@ async def list_items(
     sort: ItemSort = ItemSort.NAME,
 ) -> Sequence[Item]:
     """Items in `sort` order. Returns up to `limit + 1` rows; the extra row means "more"."""
-    query = select(Item).where(*_matching(scope, filters))
+    query = select(Item).where(*_matching(filters))
     by_name = (Item.name, Item.id)
     if sort is ItemSort.NAME:
         if after is not None:
@@ -153,17 +132,15 @@ async def list_items(
     return result.all()
 
 
-async def count_items(session: AsyncSession, scope: StoreScope, filters: ItemFilter) -> int:
-    count = await session.scalar(
-        select(func.count()).select_from(Item).where(*_matching(scope, filters))
-    )
+async def count_items(session: AsyncSession, filters: ItemFilter) -> int:
+    count = await session.scalar(select(func.count()).select_from(Item).where(*_matching(filters)))
     return count or 0
 
 
 async def get_item(
-    session: AsyncSession, scope: StoreScope, item_id: UUID, *, only_visible: bool = False
+    session: AsyncSession, item_id: UUID, *, only_visible: bool = False
 ) -> Item | None:
-    query = select(Item).where(_in_store(Item, scope), Item.id == item_id)
+    query = select(Item).where(Item.id == item_id)
     if only_visible:
         query = query.where(on_sale())
     return await session.scalar(query)
@@ -172,17 +149,13 @@ async def get_item(
 # --- banners ----------------------------------------------------------------
 
 
-async def list_banners(
-    session: AsyncSession, scope: StoreScope, *, only_active: bool
-) -> Sequence[Banner]:
-    query = select(Banner).where(_in_store(Banner, scope))
+async def list_banners(session: AsyncSession, *, only_active: bool) -> Sequence[Banner]:
+    query = select(Banner)
     if only_active:
         query = query.where(Banner.is_active)
     result = await session.scalars(query.order_by(Banner.sort_order, Banner.id))
     return result.all()
 
 
-async def get_banner(session: AsyncSession, scope: StoreScope, banner_id: UUID) -> Banner | None:
-    return await session.scalar(
-        select(Banner).where(_in_store(Banner, scope), Banner.id == banner_id)
-    )
+async def get_banner(session: AsyncSession, banner_id: UUID) -> Banner | None:
+    return await session.scalar(select(Banner).where(Banner.id == banner_id))

@@ -17,8 +17,6 @@ REFUND_NEEDED = "order.refund_needed"
 
 def _notice(order: Order, kind: StaffNoticeKind, message: messages.Message) -> StaffNotice:
     return StaffNotice(
-        tenant_id=order.tenant_id,
-        store_id=order.store_id,
         kind=kind,
         order_id=order.id,
         title=message.title,

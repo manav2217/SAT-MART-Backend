@@ -31,10 +31,9 @@ from app.modules.orders.models import (
     PaymentStatus,
 )
 from app.modules.orders.schemas import DeliveryAction, OrderCreate
-from app.modules.tenancy import rules as store_rules
-from app.modules.tenancy.context import StoreScope
+from app.modules.shop import rules as shop_rules
 
-# Stops scripted order spam: this many orders per customer per store in the window.
+# Stops scripted order spam: this many orders per customer in the window.
 MAX_RECENT_ORDERS = 5
 RECENT_WINDOW = timedelta(minutes=10)
 # Cash orders hold stock until staff finish or cancel them, with no time limit,
@@ -78,7 +77,6 @@ class Placed:
 
 async def place_order(
     session: AsyncSession,
-    shop: StoreScope,
     user: User,
     data: OrderCreate,
     *,
@@ -86,9 +84,9 @@ async def place_order(
     online_payments_available: bool,
 ) -> Placed:
     request_hash = _request_hash(data)
-    await repository.lock_customer(session, user_id=user.id, store_id=shop.store_id)
+    await repository.lock_customer(session, user_id=user.id)
     existing = await repository.find_by_idempotency_key(
-        session, user_id=user.id, store_id=shop.store_id, key=idempotency_key
+        session, user_id=user.id, key=idempotency_key
     )
     if existing is not None:
         if existing.request_hash != request_hash:
@@ -99,9 +97,7 @@ async def place_order(
             )
         return Placed(order=existing, created=False)
 
-    recent = await repository.count_recent(
-        session, user_id=user.id, store_id=shop.store_id, since=RECENT_WINDOW
-    )
+    recent = await repository.count_recent(session, user_id=user.id, since=RECENT_WINDOW)
     if recent >= MAX_RECENT_ORDERS:
         raise AppError(
             429,
@@ -110,8 +106,7 @@ async def place_order(
             "Please wait a few minutes and try again.",
         )
     if data.payment_method is PaymentMethod.COD and (
-        await repository.count_open_cash(session, user_id=user.id, store_id=shop.store_id)
-        >= MAX_OPEN_CASH_ORDERS
+        await repository.count_open_cash(session, user_id=user.id) >= MAX_OPEN_CASH_ORDERS
     ):
         raise _refuse(
             "order.too_many_open",
@@ -121,13 +116,13 @@ async def place_order(
             max_open=MAX_OPEN_CASH_ORDERS,
         )
 
-    rules = await store_rules.get_rules(session, shop)
+    rules = await shop_rules.get_rules(session)
     if not rules.is_open:
-        raise _refuse("store.closed", "The store is not taking orders right now")
+        raise _refuse("shop.closed", "The shop is not taking orders right now")
     if data.fulfillment is Fulfillment.DELIVERY and not rules.delivery_enabled:
         raise _refuse("order.delivery_unavailable", "Home delivery is not available right now")
     if data.fulfillment is Fulfillment.PICKUP and not rules.pickup_enabled:
-        raise _refuse("order.pickup_unavailable", "Store pickup is not available right now")
+        raise _refuse("order.pickup_unavailable", "Shop pickup is not available right now")
     if data.payment_method is PaymentMethod.COD and not rules.cod_enabled:
         raise _refuse("order.cod_unavailable", "Cash on delivery is not available right now")
     if data.payment_method is PaymentMethod.ONLINE and not (
@@ -168,7 +163,7 @@ async def place_order(
     for line in data.items:
         wanted[line.item_id] = wanted.get(line.item_id, Decimal(0)) + line.qty
 
-    items = await stock.lock_items(session, shop, list(wanted))
+    items = await stock.lock_items(session, list(wanted))
     lines: list[OrderItem] = []
     for item_id, qty in wanted.items():
         item = items.get(item_id)
@@ -206,9 +201,7 @@ async def place_order(
     online = data.payment_method is PaymentMethod.ONLINE
     now = datetime.now(UTC)
     order = Order(
-        tenant_id=shop.tenant_id,
-        store_id=shop.store_id,
-        order_no=await repository.next_order_number(session, shop.store_id),
+        order_no=await repository.next_order_number(session),
         user_id=user.id,
         status=OrderStatus.PENDING_PAYMENT if online else OrderStatus.PLACED,
         fulfillment=data.fulfillment,
@@ -312,7 +305,7 @@ async def transition(
 
 
 async def cancel_own_order(session: AsyncSession, user: User, order_id: UUID) -> Order:
-    """A customer may cancel until the store starts on the order."""
+    """A customer may cancel until the shop starts on the order."""
     order = await repository.get_own_order(session, user_id=user.id, order_id=order_id, lock=True)
     if order is None:
         raise not_found("order")
@@ -322,13 +315,13 @@ async def cancel_own_order(session: AsyncSession, user: User, order_id: UUID) ->
         raise _refuse(
             "order.already_in_progress",
             "This order is already being prepared",
-            "Please call the store.",
+            "Please call the shop.",
         )
     if order.payment_status is PaymentStatus.PAID:
         raise _refuse(
             "order.already_paid",
             "This order is already paid",
-            "Please call the store to cancel and get a refund.",
+            "Please call the shop to cancel and get a refund.",
         )
     await transition(
         session, order, OrderStatus.CANCELLED, actor=Actor.CUSTOMER, actor_user_id=user.id
@@ -373,14 +366,13 @@ def _payment_note(session: AsyncSession, order: Order, user_id: UUID, note: str)
 
 async def staff_set_status(
     session: AsyncSession,
-    shop: StoreScope,
     order_id: UUID,
     target: OrderStatus,
     *,
     user_id: UUID,
     note: str | None = None,
 ) -> Order:
-    order = await repository.get_store_order(session, shop, order_id, lock=True)
+    order = await repository.get_order(session, order_id, lock=True)
     if order is None:
         raise not_found("order")
     if order.status is target:
@@ -408,21 +400,17 @@ async def _take_cash(session: AsyncSession, order: Order, user_id: UUID) -> None
     await session.flush()
 
 
-async def staff_cash_received(
-    session: AsyncSession, shop: StoreScope, order_id: UUID, *, user_id: UUID
-) -> Order:
-    order = await repository.get_store_order(session, shop, order_id, lock=True)
+async def staff_cash_received(session: AsyncSession, order_id: UUID, *, user_id: UUID) -> Order:
+    order = await repository.get_order(session, order_id, lock=True)
     if order is None:
         raise not_found("order")
     await _take_cash(session, order, user_id)
     return order
 
 
-async def staff_mark_refunded(
-    session: AsyncSession, shop: StoreScope, order_id: UUID, *, user_id: UUID
-) -> Order:
+async def staff_mark_refunded(session: AsyncSession, order_id: UUID, *, user_id: UUID) -> Order:
     """Records that the money was given back. The refund itself is made by hand."""
-    order = await repository.get_store_order(session, shop, order_id, lock=True)
+    order = await repository.get_order(session, order_id, lock=True)
     if order is None:
         raise not_found("order")
     if order.payment_status is PaymentStatus.REFUNDED:
@@ -437,14 +425,13 @@ async def staff_mark_refunded(
 
 async def delivery_action(
     session: AsyncSession,
-    shop: StoreScope,
     order_id: UUID,
     action: DeliveryAction,
     *,
     user_id: UUID,
 ) -> Order:
     """The three things a delivery person does. Only for orders on the delivery screen."""
-    order = await repository.get_delivery(session, shop, order_id, lock=True)
+    order = await repository.get_delivery(session, order_id, lock=True)
     if order is None:
         raise not_found("order")
     if action is DeliveryAction.CASH_RECEIVED:

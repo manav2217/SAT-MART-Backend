@@ -2,9 +2,9 @@
 
 All addresses start with `/v1/` unless shown otherwise.
 
-- `/v1/stores/...` = public, anyone (no sign-in), e.g. browsing items.
+- `/v1/shop/...` = public, anyone (no sign-in), e.g. browsing items.
 - `/v1/me/...` and `/v1/orders/...` = the signed-in customer.
-- `/v1/admin/stores/{store_id}/...` = staff of that store, checked by role.
+- `/v1/admin/...` = the shop's staff, checked by role.
 - `/v1/agent/...` = the sync agent on the shop PC.
 - `/internal/tasks/...` = Cloud Scheduler only.
 
@@ -15,9 +15,9 @@ Full list with request and answer shapes: Swagger at `/docs` on a local API.
 | # | Feature | Who uses it | Code folder |
 |---|---|---|---|
 | 1 | Sign-in and profile | Everyone | `identity` |
-| 2 | Businesses, stores, roles | Staff | `tenancy` |
-| 3 | Staff invitations and team | Owner | `tenancy/members.py` |
-| 4 | Store settings (open/closed, delivery, fees, payments) | Owner, manager | `tenancy` |
+| 2 | The shop and staff roles | Staff | `shop` |
+| 3 | Staff invitations and team | Owner | `shop/members.py` |
+| 4 | Shop settings (name, open/closed, delivery, fees, payments) | Owner, manager | `shop` |
 | 5 | Catalogue: items, categories, banners | Customers read, staff edit | `catalogue` |
 | 6 | Image upload | Staff | `media` |
 | 7 | Catalogue sync from the billing software | Shop PC | `sync`, `catalogue/ingest.py` |
@@ -41,31 +41,32 @@ Full list with request and answer shapes: Swagger at `/docs` on a local API.
   is created for them. Phone and email are copied from the token each time.
 - Details: [page 5](05-authentication.md).
 
-## 2. Businesses, stores and roles
+## 2. The shop and staff roles
 
-- A **tenant** is a business. A business has one or more **stores**.
-- A **membership** links a user to a store with one role: `owner`,
-  `manager`, `staff` or `delivery`.
-- `GET /v1/me/memberships` – the stores I work at (the dashboard uses this for
-  the store switcher).
-- The first business, store and owner are made with the admin command
-  `create-tenant` (there is no sign-up screen for businesses).
+- The system runs **one shop**, SAT MART. There are no businesses or stores
+  to choose between, and no shop id in any address.
+- A **membership** gives a user one staff role: `owner`, `manager`, `staff`
+  or `delivery`. A user has at most one. Customers have none.
+- `GET /v1/me/staff` – my role and the shop's name, or `null` if I am not
+  staff (the dashboard then shows the invitations screen).
+- The shop's name and first owner are set with the admin command
+  `setup-shop` (safe to run again; it promotes an existing member to owner).
 
 What each role can do:
 
 | Can... | Owner | Manager | Staff | Delivery |
 |---|---|---|---|---|
-| See store, see catalogue, delivery screen | ✅ | ✅ | ✅ | ✅ |
+| See shop, see catalogue, delivery screen | ✅ | ✅ | ✅ | ✅ |
 | Edit catalogue, see and handle orders, see stats, see sync runs | ✅ | ✅ | ✅ | ❌ |
-| See team, change store settings, mark refund done | ✅ | ✅ | ❌ | ❌ |
+| See team, change shop settings, mark refund done | ✅ | ✅ | ❌ | ❌ |
 | Invite / remove people, change roles, make agent keys, read app errors | ✅ | ❌ | ❌ | ❌ |
 
-The only place these rules are written: `api/app/modules/tenancy/permissions.py`.
+The only place these rules are written: `api/app/modules/shop/permissions.py`.
 
 ## 3. Staff invitations and team
 
 1. The owner invites an email address with a role
-   (`POST /admin/stores/{id}/invitations`).
+   (`POST /admin/invitations`).
 2. The API makes a one-time **code** and shows it **once** (plus a link if
    `DASHBOARD_URL` is set). **No email is sent** – the owner sends the code or
    link to the person (WhatsApp, etc.).
@@ -73,18 +74,19 @@ The only place these rules are written: `api/app/modules/tenancy/permissions.py`
    invitation (`GET /me/invitations`) and accept it with the code.
 4. They become a member with that role.
 
-Rules: invitations last 14 days; at most 50 waiting per store; the code is
+Rules: invitations last 14 days; at most 50 waiting at once; the code is
 stored only as a hash. The owner can list, cancel, change roles and remove
 members.
 
-## 4. Store settings
+## 4. Shop settings
 
-`GET/PATCH /admin/stores/{id}/settings`. Fields: phone, address, shop open or
+`GET/PATCH /admin/settings`. Fields: shop name, phone, address, shop open or
 closed, delivery on/off, pickup on/off, cash on/off, online payment on/off,
 delivery fee, free delivery above amount, minimum order, delivery pincodes,
 payment window (5 to 120 minutes, default 15).
 
-Customers read the public part with `GET /v1/stores/{id}`.
+Customers read the public part with `GET /v1/shop`. The time zone
+(default `Asia/Kolkata`) decides what "today" means in the stats.
 
 ## 5. Catalogue
 
@@ -104,7 +106,7 @@ category, featured, active.
 
 ## 6. Image upload
 
-`POST /admin/stores/{id}/images` – up to 5 MB. The API checks it is a real
+`POST /admin/images` – up to 5 MB. The API checks it is a real
 image and uploads it to the Supabase Storage bucket `images` (public). The item
 or banner then stores the image path.
 
@@ -125,7 +127,7 @@ sequenceDiagram
 ```
 
 - Runs every 5 minutes (Windows Task Scheduler).
-- The agent proves itself with an **agent key** tied to one store.
+- The agent proves itself with an **agent key** made by the owner.
 - Items are matched by their code from the billing software (`external_id`).
 - Items missing from a run are **hidden** (marked discontinued), never
   deleted, because old orders point to them.
@@ -157,14 +159,14 @@ change old orders.
 4. Stock is **held**: the quantity is added to `items.reserved`. What a
    customer can buy is `stock − reserved`. Items are locked in a fixed order,
    so two orders at the same time cannot oversell.
-5. Each order gets a number per store, starting at **1001**.
+5. Each order gets the next number, starting at **1001**.
 6. Cash order → status `placed`. Online order → `pending_payment` (see 10).
 
 **Same request twice** (bad network, double tap): the same `Idempotency-Key`
 gives back the first order, not a second one.
 
 **Anti-spam limits** (top of `orders/service.py`):
-- at most 5 orders per customer per store in 10 minutes;
+- at most 5 orders per customer in 10 minutes;
 - at most 3 open cash orders per customer (cash orders hold stock with no time limit);
 - at most 50 of one item per line, at most 100 lines per order.
 
@@ -214,20 +216,21 @@ sequenceDiagram
 - **Paid twice, or paid after the order was cancelled:** the API does not
   refund by itself. It puts a notice in the dashboard. Staff refund in the
   Razorpay dashboard, then press "Refund made" on the order
-  (`POST .../orders/{id}/refunded`, owner and manager only).
+  (`POST /v1/admin/orders/{id}/refunded`, owner and manager only).
 
 ## 11. Order handling by staff
 
-- List orders (filter by status), open one order.
-- Move status: `POST .../orders/{id}/status` (rules from section 9).
-- `POST .../orders/{id}/payment-received` – mark a cash order as paid.
-- `POST .../orders/{id}/refunded` – mark a refund as done.
+- `GET /v1/admin/orders` – list orders (filter by status, search);
+  `GET /v1/admin/orders/{id}` – open one.
+- Move status: `POST /v1/admin/orders/{id}/status` (rules from section 9).
+- `POST /v1/admin/orders/{id}/payment-received` – mark a cash order as paid.
+- `POST /v1/admin/orders/{id}/refunded` – mark a refund as done.
 
 ## 12. Delivery screen
 
-- `GET .../deliveries` – home-delivery orders that are packed, on the way, or
+- `GET /v1/admin/deliveries` – home-delivery orders that are packed, on the way, or
   delivered in the last 24 hours.
-- `POST .../deliveries/{order_id}` with one action: `out_for_delivery`,
+- `POST /v1/admin/deliveries/{order_id}` with one action: `out_for_delivery`,
   `delivered`, or `cash_received`. Safe to send twice.
 
 ## 13. Notifications
@@ -246,11 +249,12 @@ Sending push:
 
 Phones register with `PUT /v1/me/devices` (max 20 per user) and remove
 themselves with `POST /v1/me/devices/unregister`. The dashboard reads and
-marks notices with `.../notifications` and `.../notifications/read`.
+marks notices with `GET /v1/admin/notifications` and
+`POST /v1/admin/notifications/read`.
 
 ## 14. Sales stats
 
-`GET .../stats` – numbers for the dashboard home: sales of the last 7 days,
+`GET /v1/admin/stats` – numbers for the dashboard home: sales of the last 7 days,
 orders in progress, top 5 items of the last 30 days. Cancelled and unpaid
 orders are not counted.
 
@@ -260,7 +264,7 @@ orders are not counted.
   (sign-in optional).
 - Limits: 30 reports per user and 60 per IP in 10 minutes. The IP is stored
   only as a one-way fingerprint, not the real address.
-- Kept 30 days. Owners read them with `GET .../app-errors`. **The dashboard
+- Kept 30 days. Owners read them with `GET /v1/admin/app-errors`. **The dashboard
   has no screen for this yet.**
 
 ## 16. Timed jobs

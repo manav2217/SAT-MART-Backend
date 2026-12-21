@@ -1,4 +1,4 @@
-"""Store settings and the customer's address book."""
+"""Shop settings and the customer's address book."""
 
 from typing import Any
 
@@ -6,7 +6,7 @@ import pytest
 from httpx import AsyncClient
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.modules.tenancy.permissions import Role
+from app.modules.shop.permissions import Role
 from tests.conftest import as_user
 from tests.helpers import add_member, make_shop
 
@@ -18,10 +18,10 @@ HOME = {
     "pincode": "388001",
 }
 
-# --- store settings ---------------------------------------------------------
+# --- shop settings ----------------------------------------------------------
 
 
-async def test_a_new_store_takes_orders_with_sensible_defaults(
+async def test_a_new_shop_takes_orders_with_sensible_defaults(
     api: AsyncClient, db_session: AsyncSession
 ) -> None:
     shop = await make_shop(db_session, "sat-mart")
@@ -30,9 +30,7 @@ async def test_a_new_store_takes_orders_with_sensible_defaults(
 
     assert response.status_code == 200
     assert response.json() == {
-        "id": str(shop.store_id),
-        "name": "Sat-Mart",
-        "slug": "sat-mart",
+        "name": "SAT MART",
         "rules": {
             "phone": None,
             "address": None,
@@ -50,7 +48,7 @@ async def test_a_new_store_takes_orders_with_sensible_defaults(
     }
 
 
-async def test_an_owner_changes_how_the_store_takes_orders(
+async def test_an_owner_changes_how_the_shop_takes_orders(
     api: AsyncClient, db_session: AsyncSession
 ) -> None:
     shop = await make_shop(db_session, "sat-mart")
@@ -75,11 +73,22 @@ async def test_an_owner_changes_how_the_store_takes_orders(
     assert first.status_code == 200
     assert first.json()["free_delivery_above_paise"] == 49900
     rules = (await api.get(shop.public)).json()["rules"]
-    assert second.json() == rules
+    assert second.json() == rules | {"name": "SAT MART", "timezone": "Asia/Kolkata"}
     # Only what was sent changed.
     assert (rules["is_open"], rules["free_delivery_above_paise"]) == (False, None)
     assert (rules["delivery_fee_paise"], rules["delivery_pincodes"]) == (2000, ["388001", "388120"])
-    assert (await api.get(f"{shop.admin}/settings", headers=headers)).json() == rules
+    assert (await api.get(f"{shop.admin}/settings", headers=headers)).json() == second.json()
+
+
+async def test_an_owner_renames_the_shop(api: AsyncClient, db_session: AsyncSession) -> None:
+    shop = await make_shop(db_session)
+
+    response = await api.patch(
+        f"{shop.admin}/settings", json={"name": "  Sat Mart Anand "}, headers=as_user(shop.owner)
+    )
+
+    assert response.json()["name"] == "Sat Mart Anand"
+    assert (await api.get(shop.public)).json()["name"] == "Sat Mart Anand"
 
 
 @pytest.mark.parametrize(
@@ -91,6 +100,8 @@ async def test_an_owner_changes_how_the_store_takes_orders(
         {"delivery_pincodes": ["38800A"]},
         {"payment_window_minutes": 1},
         {"payment_window_minutes": 500},
+        {"name": ""},
+        {"name": None},
     ],
 )
 async def test_malformed_settings_are_refused(
@@ -111,18 +122,15 @@ async def test_who_may_change_settings(
     api: AsyncClient, db_session: AsyncSession, role: Role, may_change: bool
 ) -> None:
     shop = await make_shop(db_session, "sat-mart")
-    other = await make_shop(db_session, "other-shop")
     await add_member(db_session, shop, "member", role)
     headers = as_user("member")
 
     read = await api.get(f"{shop.admin}/settings", headers=headers)
     write = await api.patch(f"{shop.admin}/settings", json={"is_open": False}, headers=headers)
-    elsewhere = await api.patch(f"{other.admin}/settings", json={"is_open": False}, headers=headers)
 
     assert read.status_code == 200
     assert write.status_code == (200 if may_change else 403)
-    assert elsewhere.status_code == 404
-    assert (await api.get(other.public)).json()["rules"]["is_open"] is True
+    assert (await api.get(shop.public)).json()["rules"]["is_open"] is (not may_change)
 
 
 # --- addresses --------------------------------------------------------------

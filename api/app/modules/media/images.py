@@ -1,10 +1,9 @@
 """Rules for uploaded images: allowed types, size, and where they are stored."""
 
-from uuid import UUID
+import re
 
 from app.core.errors import AppError
 from app.core.ids import uuid7
-from app.modules.tenancy.context import StoreScope
 
 MAX_IMAGE_BYTES = 5 * 1024 * 1024
 
@@ -26,15 +25,23 @@ def detect_image_type(data: bytes) -> tuple[str, str]:
     )
 
 
-def new_image_path(scope: StoreScope, extension: str) -> str:
-    return f"{_prefix(scope.tenant_id, scope.store_id)}{uuid7()}.{extension}"
+# Where uploads go in the media store.
+PREFIX = "catalogue/"
+# Uploads made before the shop became the only one were kept under
+# "<tenant id>/<store id>/". Rows may still point there, and those paths stay valid.
+_OLD_PREFIX = re.compile(r"^[0-9a-f-]{36}/[0-9a-f-]{36}/")
 
 
-def check_image_path(scope: StoreScope, path: str | None) -> None:
-    """An image path saved on a row must be one this store uploaded."""
+def new_image_path(extension: str) -> str:
+    return f"{PREFIX}{uuid7()}.{extension}"
+
+
+def check_image_path(path: str | None) -> None:
+    """An image path saved on a row must be one the API handed out on upload."""
     if path is None:
         return
-    prefix = _prefix(scope.tenant_id, scope.store_id)
+    old = _OLD_PREFIX.match(path)
+    prefix = old.group(0) if old else PREFIX
     name = path.removeprefix(prefix)
     if not path.startswith(prefix) or not name or "/" in name or ".." in name:
         raise AppError(
@@ -43,7 +50,3 @@ def check_image_path(scope: StoreScope, path: str | None) -> None:
             "The image path is not valid",
             "Upload the image first and use the path that comes back.",
         )
-
-
-def _prefix(tenant_id: UUID, store_id: UUID) -> str:
-    return f"{tenant_id}/{store_id}/"

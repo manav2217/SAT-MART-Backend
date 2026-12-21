@@ -122,17 +122,13 @@ async def test_the_app_gets_what_it_needs_to_open_the_checkout(
         {
             "amount": 5400,
             "currency": "INR",
-            "receipt": "sat-mart-1001",
+            "receipt": "order-1001",
             "notes": {"order_id": checkout.id},
         }
     ]
     assert FakeRazorpay.KEY_SECRET not in response.text
     (payment,) = await payments(db_session)
     assert (payment.status, payment.amount_paise) == (PaymentRecordStatus.CREATED, 5400)
-    assert (payment.tenant_id, payment.store_id) == (
-        checkout.shop.tenant_id,
-        checkout.shop.store_id,
-    )
 
 
 async def test_asking_again_returns_the_same_payment(
@@ -228,7 +224,7 @@ async def test_a_signed_result_from_the_checkout_marks_the_order_paid(
     assert again.json() == response.json()
     (payment,) = await payments(db_session)
     assert (payment.status, payment.provider_payment_id) == (PaymentRecordStatus.PAID, "pay_1")
-    # A paid order still holds its stock until the store completes it.
+    # A paid order still holds its stock until the shop completes it.
     assert await reserved(db_session, checkout.item) == 2
     assert (await start(api, checkout.id)).json()["code"] == "payment.already_paid"
 

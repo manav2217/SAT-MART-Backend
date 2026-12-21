@@ -55,7 +55,6 @@ class OrderSummary(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
     id: UUID
-    store_id: UUID
     order_no: int
     status: OrderStatus
     fulfillment: Fulfillment

@@ -1,4 +1,4 @@
-"""Writing items that come from a store's billing software.
+"""Writing items that come from the shop's billing software.
 
 Called by the sync module. The rules, taken from the sync that runs today:
 
@@ -22,7 +22,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.errors import AppError
 from app.core.ids import uuid7
 from app.modules.catalogue.models import Category, Item, ItemSource
-from app.modules.tenancy.context import StoreScope
 
 # Optional fields of an incoming row, and what is stored when a row has none.
 _OPTIONAL_DEFAULTS: dict[str, Any] = {
@@ -54,7 +53,7 @@ class UpsertResult:
 
 
 async def upsert_items(
-    session: AsyncSession, scope: StoreScope, run_id: UUID, incoming: list[IncomingItem]
+    session: AsyncSession, run_id: UUID, incoming: list[IncomingItem]
 ) -> UpsertResult:
     # The last row wins when a code repeats; one statement cannot touch a row twice.
     by_code = {item.external_id: item for item in incoming}
@@ -65,7 +64,7 @@ async def upsert_items(
     present = {name for item in items for name in item.fields} & _OPTIONAL_DEFAULTS.keys()
     with_category = any(item.has_category for item in items)
     category_ids = (
-        await _ensure_categories(session, scope, {i.category for i in items if i.category})
+        await _ensure_categories(session, {i.category for i in items if i.category})
         if with_category
         else {}
     )
@@ -74,8 +73,6 @@ async def upsert_items(
     for item in items:
         row: dict[str, Any] = {
             "id": uuid7(),
-            "tenant_id": scope.tenant_id,
-            "store_id": scope.store_id,
             "external_id": item.external_id,
             "name": item.name,
             "source": ItemSource.SYNC,
@@ -95,7 +92,7 @@ async def upsert_items(
     statement = insert(Item).values(rows)
     updated_columns = ["name", "source", "discontinued", "synced_at", "sync_run_id", *present]
     statement = statement.on_conflict_do_update(
-        index_elements=[Item.store_id, Item.external_id],
+        index_elements=[Item.external_id],
         set_={
             **{name: statement.excluded[name] for name in updated_columns},
             "updated_at": func.now(),
@@ -115,9 +112,7 @@ MAX_REPRICED_SHARE = 0.5
 MIN_REPRICED = 25
 
 
-async def refuse_mass_repricing(
-    session: AsyncSession, scope: StoreScope, incoming: list[IncomingItem]
-) -> None:
+async def refuse_mass_repricing(session: AsyncSession, incoming: list[IncomingItem]) -> None:
     new_prices = {
         item.external_id: item.fields["price_paise"]
         for item in incoming
@@ -127,7 +122,6 @@ async def refuse_mass_repricing(
         return
     rows = await session.execute(
         select(Item.external_id, Item.price_paise).where(
-            Item.store_id == scope.store_id,
             Item.source == ItemSource.SYNC,
             Item.external_id.in_(list(new_prices)),
             Item.price_paise > 0,
@@ -164,15 +158,13 @@ MAX_MISSING_SHARE = 0.5
 MIN_HELD_BACK = 25
 
 
-async def discontinue_missing(session: AsyncSession, scope: StoreScope, run_id: UUID) -> Missing:
+async def discontinue_missing(session: AsyncSession, run_id: UUID) -> Missing:
     """Hides synced items the run did not see. Never deletes: orders refer to them.
 
     Hides nothing when the run missed most of the catalogue: a half-read export
     must not empty the shop. The next full run hides what is really gone.
     """
     synced_on_display = and_(
-        Item.tenant_id == scope.tenant_id,
-        Item.store_id == scope.store_id,
         Item.source == ItemSource.SYNC,
         ~Item.discontinued,
     )
@@ -190,32 +182,15 @@ async def discontinue_missing(session: AsyncSession, scope: StoreScope, run_id: 
     return Missing(hidden=len(result.all()))
 
 
-async def _ensure_categories(
-    session: AsyncSession, scope: StoreScope, names: set[str]
-) -> dict[str, UUID]:
+async def _ensure_categories(session: AsyncSession, names: set[str]) -> dict[str, UUID]:
     if not names:
         return {}
     await session.execute(
         insert(Category)
-        .values(
-            [
-                {
-                    "id": uuid7(),
-                    "tenant_id": scope.tenant_id,
-                    "store_id": scope.store_id,
-                    "external_id": name,
-                    "name": name,
-                }
-                for name in sorted(names)
-            ]
-        )
-        .on_conflict_do_nothing(index_elements=[Category.store_id, Category.external_id])
+        .values([{"id": uuid7(), "external_id": name, "name": name} for name in sorted(names)])
+        .on_conflict_do_nothing(index_elements=[Category.external_id])
     )
     result = await session.execute(
-        select(Category.external_id, Category.id).where(
-            Category.tenant_id == scope.tenant_id,
-            Category.store_id == scope.store_id,
-            Category.external_id.in_(names),
-        )
+        select(Category.external_id, Category.id).where(Category.external_id.in_(names))
     )
     return {external_id: category_id for external_id, category_id in result.all() if external_id}

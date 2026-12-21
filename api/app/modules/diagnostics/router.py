@@ -27,9 +27,8 @@ from app.modules.identity.deps import get_token_verifier
 from app.modules.identity.models import User
 from app.modules.identity.tokens import InvalidTokenError, TokenVerifier
 from app.modules.notifications.models import DeviceApp
-from app.modules.tenancy import repository as tenancy_repository
-from app.modules.tenancy.context import StoreContext, require
-from app.modules.tenancy.permissions import Permission
+from app.modules.shop.context import StaffContext, require
+from app.modules.shop.permissions import Permission
 
 router = APIRouter(tags=["diagnostics"])
 
@@ -51,7 +50,6 @@ class AppErrorIn(BaseModel):
     app_version: Annotated[str | None, Field(max_length=200)] = None
     # The screen or action it happened in.
     location: Annotated[str | None, Field(max_length=1000)] = None
-    store_id: UUID | None = None
 
 
 class AppErrorOut(BaseModel):
@@ -123,15 +121,9 @@ async def report_app_error(
     if (count or 0) >= MAX_PER_ADDRESS:
         return
 
-    store_id = report.store_id
-    if store_id is not None and (
-        await tenancy_repository.get_active_store(session, store_id=store_id) is None
-    ):
-        store_id = None
     session.add(
         AppError(
             user_id=user.id if user else None,
-            store_id=store_id,
             client_hash=fingerprint,
             app=report.app,
             platform=_cut(report.platform, 40),
@@ -142,15 +134,15 @@ async def report_app_error(
     )
 
 
-@router.get("/admin/stores/{store_id}/app-errors")
+@router.get("/admin/app-errors")
 async def list_app_errors(
-    context: Annotated[StoreContext, Depends(require(Permission.APP_ERRORS_READ))],
+    _: Annotated[StaffContext, Depends(require(Permission.APP_ERRORS_READ))],
     session: Session,
     limit: Annotated[int, Query(ge=1, le=100)] = 50,
     cursor: UUID | None = None,
 ) -> Page[AppErrorOut]:
-    """Errors reported from this store's app and dashboard, newest first."""
-    query = select(AppError).where(AppError.store_id == context.store_id)
+    """Errors reported from the customer app and the dashboard, newest first."""
+    query = select(AppError)
     if cursor is not None:
         query = query.where(AppError.id < cursor)
     rows = list(await session.scalars(query.order_by(AppError.id.desc()).limit(limit + 1)))

@@ -59,6 +59,7 @@
 - **Create agent keys in the dashboard**, not with the `satmart-cli` job
   (the job would print the key into the logs).
 - **Every migration must work with the old code.** Add → use → remove, over three deploys.
+  (The single-shop migration was a one-time exception; do not repeat it.)
 - **Every new table must call `protect_table`** in its migration.
 - **Every new business limit goes at the top of its module** as a named
   constant, so it is easy to find and change.

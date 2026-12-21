@@ -4,8 +4,9 @@ These pages explain how the backend works, where each part runs, and what to
 watch out for. They are written for review, in simple words. For the exact
 commands, see [../deploy/README.md](../deploy/README.md).
 
-Written on 10 December 2026, from the code at commit `935f1ef` (the version
-that is live now).
+Written on 10 December 2026, from the code at commit `935f1ef`. Updated on
+21 December 2026 for the move to one shop (no tenants or stores; migration
+`75333a4c0408_single_shop`).
 
 | Page | What it answers |
 |---|---|
@@ -64,7 +65,7 @@ flowchart LR
 | Database connection | `api/app/core/db.py` |
 | Database logins and row security | `api/app/core/db_roles.py` |
 | One feature (orders, catalogue, ...) | `api/app/modules/<feature>/` |
-| Roles and what each role can do | `api/app/modules/tenancy/permissions.py` |
+| Roles and what each role can do | `api/app/modules/shop/permissions.py` |
 | Order status rules | `api/app/modules/orders/state.py` |
 | Order limits | top of `api/app/modules/orders/service.py` |
 | Sync safety limits | top of `api/app/modules/catalogue/ingest.py` |

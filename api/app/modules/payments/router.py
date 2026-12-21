@@ -16,7 +16,6 @@ from app.modules.orders.router import order_out
 from app.modules.orders.schemas import OrderOut
 from app.modules.payments import service
 from app.modules.payments.gateway import PaymentGateway, get_payment_gateway
-from app.modules.tenancy import repository as tenancy_repository
 
 logger = logging.getLogger(__name__)
 router = APIRouter(tags=["payments"])
@@ -61,8 +60,7 @@ async def start_payment(
     order = await order_repository.get_own_order(session, user_id=user.id, order_id=order_id)
     if order is None:
         raise not_found("order")
-    store = await tenancy_repository.get_active_store(session, store_id=order.store_id)
-    receipt = f"{store.slug if store else 'order'}-{order.order_no}"
+    receipt = f"order-{order.order_no}"
     checkout = await service.start_payment(
         session, _require(gateway), user, order_id, receipt=receipt
     )

@@ -1,4 +1,4 @@
-"""JSON logs, one object per line, with the request and tenant ids attached."""
+"""JSON logs, one object per line, with the request id attached."""
 
 import json
 import logging
@@ -7,7 +7,6 @@ from datetime import UTC, datetime
 from typing import Any
 
 request_id_var: ContextVar[str | None] = ContextVar("request_id", default=None)
-tenant_id_var: ContextVar[str | None] = ContextVar("tenant_id", default=None)
 
 # Attributes every LogRecord has; anything else was passed through `extra=`.
 _STANDARD_ATTRS = frozenset(logging.makeLogRecord({}).__dict__) | {"message", "asctime"}
@@ -22,7 +21,6 @@ class JsonFormatter(logging.Formatter):
             "logger": record.name,
             "message": record.getMessage(),
             "request_id": request_id_var.get(),
-            "tenant_id": tenant_id_var.get(),
         }
         for key, value in record.__dict__.items():
             if key not in _STANDARD_ATTRS:

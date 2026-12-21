@@ -31,21 +31,20 @@ async def rows(session: AsyncSession) -> list[AppError]:
 async def test_an_app_reports_an_error_without_being_signed_in(
     api: AsyncClient, db_session: AsyncSession
 ) -> None:
-    shop, _ = await a_shop(db_session)
-
     response = await api.post(
         URL,
         json=report(
             platform="android 14",
             app_version="1.4.0+22",
             location="CartScreen.build",
-            store_id=str(shop.store_id),
+            # Sent by app versions from before the single shop; ignored.
+            store_id=str(uuid4()),
         ),
     )
 
     assert (response.status_code, response.content) == (204, b"")
     [row] = await rows(db_session)
-    assert (row.user_id, row.store_id, row.app) == (None, shop.store_id, DeviceApp.CUSTOMER)
+    assert (row.user_id, row.app) == (None, DeviceApp.CUSTOMER)
     assert (row.platform, row.app_version, row.location) == (
         "android 14",
         "1.4.0+22",
@@ -81,7 +80,6 @@ async def test_long_reports_are_cut_and_empty_ones_refused(
             platform="p" * 100,
             app_version="v" * 100,
             location="l" * 500,
-            store_id=str(uuid4()),
         ),
     )
 
@@ -89,8 +87,6 @@ async def test_long_reports_are_cut_and_empty_ones_refused(
     [row] = await rows(db_session)
     assert (len(row.message), len(row.platform or ""), len(row.app_version or "")) == (2000, 40, 40)
     assert len(row.location or "") == 200
-    # A store that does not exist is left out, not an error.
-    assert row.store_id is None
     for bad in (
         report(message=""),
         report(message="   "),
@@ -157,15 +153,10 @@ async def test_one_address_cannot_flood_the_log_either(
     assert "too many" not in messages
 
 
-async def test_the_owner_reads_the_errors_from_their_own_store(
-    api: AsyncClient, db_session: AsyncSession
-) -> None:
+async def test_the_owner_reads_the_errors(api: AsyncClient, db_session: AsyncSession) -> None:
     shop, _ = await a_shop(db_session)
-    other, _ = await a_shop(db_session, "other-mart")
     for n in range(3):
-        await api.post(URL, json=report(message=f"ours {n}", store_id=str(shop.store_id)))
-    await api.post(URL, json=report(message="theirs", store_id=str(other.store_id)))
-    await api.post(URL, json=report(message="nobody's"))
+        await api.post(URL, json=report(message=f"ours {n}"))
     url = f"{shop.admin}/app-errors"
 
     page = (await api.get(f"{url}?limit=2", headers=as_user(shop.owner))).json()
@@ -179,7 +170,7 @@ async def test_the_owner_reads_the_errors_from_their_own_store(
     assert "client_hash" not in page["items"][0]
     for name in (MANAGER, STAFF):
         assert (await api.get(url, headers=who(name))).status_code == 403
-    assert (await api.get(url, headers=as_user(other.owner))).status_code == 404
+    assert (await api.get(url, headers=as_user("a-customer"))).status_code == 403
     assert (await api.get(url)).status_code == 401
 
 

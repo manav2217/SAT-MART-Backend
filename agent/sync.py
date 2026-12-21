@@ -27,7 +27,7 @@ Usage:
 
 The agent signs in with an agent key ("api_key" in config.json), created in the
 dashboard or with `python -m app.cli create-agent-key`. The key can only upload
-items for its own store; it cannot read orders or customers.
+items for the shop; it cannot read orders or customers.
 """
 
 from __future__ import annotations
@@ -528,7 +528,7 @@ def sync_once(cfg: dict, dry_run=False) -> None:
 def check(cfg: dict) -> None:
     """Confirms the API address and the key, without uploading anything."""
     who = api_from_config(cfg).whoami()
-    print(f'OK. This key uploads items for the store "{who["store_name"]}".')
+    print(f'OK. This key uploads items for the shop "{who["shop_name"]}".')
 
 
 def main():

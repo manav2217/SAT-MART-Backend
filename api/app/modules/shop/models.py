@@ -7,10 +7,9 @@ from sqlalchemy import (
     DateTime,
     Enum,
     ForeignKey,
-    ForeignKeyConstraint,
     Index,
+    SmallInteger,
     String,
-    UniqueConstraint,
     true,
 )
 from sqlalchemy.dialects.postgresql import ARRAY
@@ -19,76 +18,30 @@ from sqlalchemy.orm import Mapped, mapped_column
 from app.core.db import Base, TimestampMixin, enum_values
 from app.core.ids import uuid7
 from app.modules.identity.models import User
-from app.modules.tenancy.permissions import Role
+from app.modules.shop.permissions import Role
+
+# The one row of `shop_settings`.
+SHOP_ROW = 1
 
 
-class Tenant(TimestampMixin, Base):
-    """A business on the platform. The boundary that data never crosses."""
+class ShopSettings(TimestampMixin, Base):
+    """The shop: its name and how it takes orders. One row, always id 1.
 
-    __tablename__ = "tenants"
+    The table may be empty (a fresh database); the API then uses the defaults
+    and creates the row on the first change.
+    """
 
-    id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid7)
-    name: Mapped[str] = mapped_column(String(200))
-    slug: Mapped[str] = mapped_column(String(63), unique=True)
-    is_active: Mapped[bool] = mapped_column(server_default=true())
-
-
-class Store(TimestampMixin, Base):
-    """An outlet of a tenant. Customers shop at a store."""
-
-    __tablename__ = "stores"
+    __tablename__ = "shop_settings"
     __table_args__ = (
-        # Lets other tables reference (id, tenant_id) together, so a row can
-        # never point at a store of a different tenant.
-        UniqueConstraint("id", "tenant_id"),
-    )
-
-    id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid7)
-    tenant_id: Mapped[UUID] = mapped_column(ForeignKey(Tenant.id), index=True)
-    name: Mapped[str] = mapped_column(String(200))
-    slug: Mapped[str] = mapped_column(String(63), unique=True)
-    timezone: Mapped[str] = mapped_column(String(64), server_default="Asia/Kolkata")
-    is_active: Mapped[bool] = mapped_column(server_default=true())
-
-
-class Membership(TimestampMixin, Base):
-    """A user's role in one store. Customers have no membership."""
-
-    __tablename__ = "memberships"
-    __table_args__ = (
-        UniqueConstraint("store_id", "user_id"),
-        ForeignKeyConstraint(["store_id", "tenant_id"], [Store.id, Store.tenant_id]),
-    )
-
-    id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid7)
-    tenant_id: Mapped[UUID] = mapped_column(ForeignKey(Tenant.id), index=True)
-    store_id: Mapped[UUID] = mapped_column()
-    user_id: Mapped[UUID] = mapped_column(ForeignKey(User.id), index=True)
-    role: Mapped[Role] = mapped_column(
-        Enum(
-            Role,
-            name="role",
-            native_enum=False,
-            length=20,
-            create_constraint=True,
-            values_callable=enum_values,
-        )
-    )
-
-
-class StoreSettings(TimestampMixin, Base):
-    """How one store takes orders. A store without a row uses the defaults."""
-
-    __tablename__ = "store_settings"
-    __table_args__ = (
-        ForeignKeyConstraint(["store_id", "tenant_id"], [Store.id, Store.tenant_id]),
+        CheckConstraint(f"id = {SHOP_ROW}", name="single_row"),
         CheckConstraint("delivery_fee_paise >= 0", name="delivery_fee_not_negative"),
         CheckConstraint("min_order_paise >= 0", name="min_order_not_negative"),
         CheckConstraint("payment_window_minutes BETWEEN 5 AND 120", name="payment_window_in_range"),
     )
 
-    store_id: Mapped[UUID] = mapped_column(primary_key=True)
-    tenant_id: Mapped[UUID] = mapped_column(ForeignKey(Tenant.id))
+    id: Mapped[int] = mapped_column(SmallInteger, primary_key=True, default=SHOP_ROW)
+    name: Mapped[str] = mapped_column(String(200), server_default="SAT MART")
+    timezone: Mapped[str] = mapped_column(String(64), server_default="Asia/Kolkata")
     phone: Mapped[str | None] = mapped_column(String(32))
     address: Mapped[str | None] = mapped_column(String(500))
     is_open: Mapped[bool] = mapped_column(server_default=true())
@@ -106,8 +59,27 @@ class StoreSettings(TimestampMixin, Base):
     payment_window_minutes: Mapped[int] = mapped_column(server_default="15")
 
 
+class Membership(TimestampMixin, Base):
+    """A user's staff role at the shop. Customers have no membership."""
+
+    __tablename__ = "memberships"
+
+    id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid7)
+    user_id: Mapped[UUID] = mapped_column(ForeignKey(User.id), unique=True)
+    role: Mapped[Role] = mapped_column(
+        Enum(
+            Role,
+            name="role",
+            native_enum=False,
+            length=20,
+            create_constraint=True,
+            values_callable=enum_values,
+        )
+    )
+
+
 class Invitation(TimestampMixin, Base):
-    """An offer of a role in a store, made to an email address.
+    """An offer of a staff role, made to an email address.
 
     The person signs in with the identity provider under that address and
     accepts with the invitation's code, which the inviter passes on to them.
@@ -117,15 +89,9 @@ class Invitation(TimestampMixin, Base):
     """
 
     __tablename__ = "invitations"
-    __table_args__ = (
-        ForeignKeyConstraint(["store_id", "tenant_id"], [Store.id, Store.tenant_id]),
-        Index("ix_invitations_store_id", "store_id"),
-        Index("ix_invitations_email", "email"),
-    )
+    __table_args__ = (Index("ix_invitations_email", "email"),)
 
     id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid7)
-    tenant_id: Mapped[UUID] = mapped_column(ForeignKey(Tenant.id))
-    store_id: Mapped[UUID] = mapped_column()
     # Always stored in lower case.
     email: Mapped[str] = mapped_column(String(320))
     role: Mapped[Role] = mapped_column(

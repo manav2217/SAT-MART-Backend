@@ -12,12 +12,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.config import get_settings
 from app.core.errors import AppError
 from app.modules.identity.models import User
-from app.modules.tenancy import members
-from app.modules.tenancy.context import StoreContext
-from app.modules.tenancy.models import Invitation, Membership
-from app.modules.tenancy.permissions import Role
+from app.modules.shop import members
+from app.modules.shop.context import StaffContext
+from app.modules.shop.models import Invitation, Membership
+from app.modules.shop.permissions import Role
 from tests.conftest import FakeTokenVerifier, as_user
-from tests.helpers import Shop, add_member, add_store, make_shop
+from tests.helpers import Shop, add_member, make_shop
 
 
 async def user_id(session: AsyncSession, subject: str) -> UUID:
@@ -97,15 +97,13 @@ async def test_nobody_changes_or_removes_their_own_access(
     assert (await roles(api, shop))[str(owner)] == "owner"
 
 
-async def test_a_store_always_keeps_an_owner(api: AsyncClient, db_session: AsyncSession) -> None:
+async def test_the_shop_always_keeps_an_owner(api: AsyncClient, db_session: AsyncSession) -> None:
     shop = await staffed_shop(db_session)
     owner = await user_id(db_session, shop.owner)
     meena = await user_id(db_session, "meena-sat-mart")
     # Not reachable through the API today (only owners manage staff, and nobody
     # changes themselves), so the rule is checked where it lives.
-    as_meena = StoreContext(
-        tenant_id=shop.tenant_id, store_id=shop.store_id, user_id=meena, role=Role.MANAGER
-    )
+    as_meena = StaffContext(user_id=meena, role=Role.MANAGER)
 
     for change in (
         members.change_role(db_session, as_meena, owner, Role.STAFF),
@@ -129,12 +127,10 @@ async def test_a_store_always_keeps_an_owner(api: AsyncClient, db_session: Async
     assert back.status_code == 403
 
 
-async def test_removing_someone_ends_their_access_to_that_store_only(
+async def test_removing_someone_ends_their_staff_access(
     api: AsyncClient, db_session: AsyncSession
 ) -> None:
     shop = await staffed_shop(db_session)
-    outlet = await add_store(db_session, shop, "sat-mart-two")
-    await add_member(db_session, outlet, "sita-sat-mart", Role.STAFF)
     sita = await user_id(db_session, "sita-sat-mart")
 
     response = await api.delete(f"{shop.admin}/members/{sita}", headers=as_user(shop.owner))
@@ -143,38 +139,24 @@ async def test_removing_someone_ends_their_access_to_that_store_only(
     assert str(sita) not in await roles(api, shop)
     assert (
         await api.get(f"{shop.admin}/orders", headers=as_user("sita-sat-mart"))
-    ).status_code == 404
-    assert (
-        await api.get(f"{outlet.admin}/orders", headers=as_user("sita-sat-mart"))
-    ).status_code == 200
+    ).status_code == 403
     # Her login still exists; she is simply a customer now.
     assert (await api.get("/v1/me", headers=as_user("sita-sat-mart"))).status_code == 200
     again = await api.delete(f"{shop.admin}/members/{sita}", headers=as_user(shop.owner))
     assert (again.status_code, again.json()["code"]) == (404, "member.not_found")
 
 
-async def test_an_owner_cannot_touch_another_stores_people(
+async def test_an_unknown_person_cannot_be_changed(
     api: AsyncClient, db_session: AsyncSession
 ) -> None:
     shop = await staffed_shop(db_session)
-    other = await staffed_shop(db_session, "other-mart")
-    outlet = await add_store(db_session, other, "other-mart-two")
-    await add_member(db_session, outlet, "omar", Role.STAFF)
-    theirs = await user_id(db_session, "sita-other-mart")
-    omar = await user_id(db_session, "omar")
     owner = as_user(shop.owner)
 
-    for url in (f"{shop.admin}/members/{theirs}", f"{other.admin}/members/{theirs}"):
-        assert (await api.patch(url, json={"role": "owner"}, headers=owner)).status_code == 404
-        assert (await api.delete(url, headers=owner)).status_code == 404
-    assert (
-        await api.patch(f"{shop.admin}/members/{uuid4()}", json={"role": "staff"}, headers=owner)
-    ).status_code == 404
-    # Someone at one outlet is not a member of the business's other outlet.
-    wrong_outlet = await api.delete(f"{other.admin}/members/{omar}", headers=as_user(other.owner))
-    assert wrong_outlet.status_code == 404
-    assert (await roles(api, other))[str(theirs)] == "staff"
-    assert (await roles(api, outlet))[str(omar)] == "staff"
+    unknown = await api.patch(
+        f"{shop.admin}/members/{uuid4()}", json={"role": "staff"}, headers=owner
+    )
+
+    assert (unknown.status_code, unknown.json()["code"]) == (404, "member.not_found")
 
 
 # --- invitations ------------------------------------------------------------
@@ -205,14 +187,13 @@ async def test_someone_invited_by_email_joins_with_the_offered_role(
     listed = (await api.get(f"{shop.admin}/invitations", headers=as_user(shop.owner))).json()
     assert [row["id"] for row in listed] == [invitation["id"]]
     # Nothing has changed for Kiran yet.
-    assert (await api.get(f"{shop.admin}/deliveries", headers=kiran)).status_code == 404
+    assert (await api.get(f"{shop.admin}/deliveries", headers=kiran)).status_code == 403
 
     mine = (await api.get("/v1/me/invitations", headers=kiran)).json()
     assert mine == [
         {
             "id": invitation["id"],
-            "store_id": str(shop.store_id),
-            "store_name": "Sat-Mart",
+            "shop_name": "SAT MART",
             "role": "delivery",
             "expires_at": invitation["expires_at"],
         }
@@ -223,10 +204,7 @@ async def test_someone_invited_by_email_joins_with_the_offered_role(
         headers=kiran,
     )
 
-    assert (accepted.status_code, accepted.json()) == (
-        200,
-        {"store_id": str(shop.store_id), "role": "delivery"},
-    )
+    assert (accepted.status_code, accepted.json()) == (200, {"role": "delivery"})
     assert (await api.get(f"{shop.admin}/deliveries", headers=kiran)).status_code == 200
     assert (await api.get(f"{shop.admin}/orders", headers=kiran)).status_code == 403
     # Used up.
@@ -268,7 +246,6 @@ async def test_an_invitation_that_expired_or_was_cancelled_is_worthless(
     api: AsyncClient, db_session: AsyncSession, verifier: FakeTokenVerifier
 ) -> None:
     shop = await staffed_shop(db_session)
-    other = await staffed_shop(db_session, "other-mart")
     verifier.emails["kiran"] = "kiran@example.in"
     kiran = as_user("kiran")
     expired = (await invite(api, shop, "kiran@example.in")).json()
@@ -289,11 +266,9 @@ async def test_an_invitation_that_expired_or_was_cancelled_is_worthless(
 
     cancelled = (await invite(api, shop, "kiran@example.in")).json()
     url = f"{shop.admin}/invitations/{cancelled['id']}"
-    # Only the store that made it can cancel it.
-    stranger = await api.delete(
-        f"{other.admin}/invitations/{cancelled['id']}", headers=as_user(other.owner)
-    )
-    assert stranger.status_code == 404
+    # Only someone who manages staff can cancel it.
+    stranger = await api.delete(url, headers=as_user("sita-sat-mart"))
+    assert stranger.status_code == 403
     assert len((await api.get("/v1/me/invitations", headers=kiran)).json()) == 1
     assert (await api.delete(url, headers=as_user(shop.owner))).status_code == 204
     assert (await api.delete(url, headers=as_user(shop.owner))).status_code == 404
@@ -306,28 +281,22 @@ async def test_an_invitation_that_expired_or_was_cancelled_is_worthless(
             headers=kiran,
         )
     ).status_code == 404
-    assert (await api.get(shop.admin, headers=kiran)).status_code == 404
-    assert len(list(await db_session.scalars(select(Membership)))) == 6
+    assert (await api.get(f"{shop.admin}/settings", headers=kiran)).status_code == 403
+    assert len(list(await db_session.scalars(select(Membership)))) == 3
 
 
 async def test_inviting_the_same_address_again_replaces_the_earlier_offer(
     api: AsyncClient, db_session: AsyncSession, verifier: FakeTokenVerifier
 ) -> None:
     shop = await staffed_shop(db_session)
-    other = await staffed_shop(db_session, "other-mart")
     verifier.emails["kiran"] = "kiran@example.in"
     kiran = as_user("kiran")
     first = (await invite(api, shop, "kiran@example.in", "owner")).json()
-    elsewhere = (await invite(api, other, "kiran@example.in", "staff")).json()
 
     second = (await invite(api, shop, "Kiran@Example.in", "staff")).json()
 
     mine = (await api.get("/v1/me/invitations", headers=kiran)).json()
-    # The other store's offer is untouched.
-    assert {(row["id"], row["role"]) for row in mine} == {
-        (second["id"], "staff"),
-        (elsewhere["id"], "staff"),
-    }
+    assert [(row["id"], row["role"]) for row in mine] == [(second["id"], "staff")]
     assert (
         await api.post(
             f"/v1/me/invitations/{first['id']}/accept", json={"code": first["code"]}, headers=kiran
@@ -355,8 +324,6 @@ async def test_invitations_are_checked(
     for n in range(members.MAX_PENDING_INVITATIONS):
         db_session.add(
             Invitation(
-                tenant_id=shop.tenant_id,
-                store_id=shop.store_id,
                 email=f"person{n}@example.in",
                 role=Role.STAFF,
                 invited_by=await user_id(db_session, shop.owner),
@@ -384,7 +351,7 @@ async def test_accepting_does_not_change_the_role_of_someone_who_already_works_t
         headers=as_user(shop.owner),
     )
 
-    assert accepted.json() == {"store_id": str(shop.store_id), "role": "owner"}
+    assert accepted.json() == {"role": "owner"}
     assert len(list(await db_session.scalars(select(Membership)))) == 3
 
 

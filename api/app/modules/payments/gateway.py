@@ -1,8 +1,6 @@
 """The payment provider (Razorpay), behind an interface so tests use a fake.
 
-One Razorpay account serves the whole platform for now. Giving each tenant its
-own account later means choosing the gateway per tenant in `get_payment_gateway`;
-nothing else needs to change.
+One Razorpay account, the shop's, takes every payment.
 """
 
 import hashlib

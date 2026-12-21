@@ -1,7 +1,7 @@
 """Queries for orders.
 
 A customer's own orders are found by user id: the customer is the boundary.
-Staff queries take a store scope instead.
+Staff see every order.
 """
 
 from collections.abc import Sequence
@@ -24,13 +24,14 @@ from app.modules.orders.models import (
     PaymentMethod,
     PaymentStatus,
 )
-from app.modules.tenancy.context import StoreScope
 
 FIRST_ORDER_NUMBER = 1001
+# The one row of `order_counters`.
+COUNTER_ROW = 1
 
 
-async def lock_customer(session: AsyncSession, *, user_id: UUID, store_id: UUID) -> None:
-    """Makes one customer's orders at one store be placed one after the other.
+async def lock_customer(session: AsyncSession, *, user_id: UUID) -> None:
+    """Makes one customer's orders be placed one after the other.
 
     Held until the transaction ends. A retry with the same Idempotency-Key then
     finds the first order, and the limits below count every earlier order:
@@ -38,41 +39,37 @@ async def lock_customer(session: AsyncSession, *, user_id: UUID, store_id: UUID)
     """
     await session.execute(
         text("SELECT pg_advisory_xact_lock(hashtextextended(:value, 0))"),
-        {"value": f"order:{user_id}:{store_id}"},
+        {"value": f"order:{user_id}"},
     )
 
 
 async def find_by_idempotency_key(
-    session: AsyncSession, *, user_id: UUID, store_id: UUID, key: str
+    session: AsyncSession, *, user_id: UUID, key: str
 ) -> Order | None:
     return await session.scalar(
-        select(Order).where(
-            Order.user_id == user_id, Order.store_id == store_id, Order.idempotency_key == key
-        )
+        select(Order).where(Order.user_id == user_id, Order.idempotency_key == key)
     )
 
 
-async def count_recent(session: AsyncSession, *, user_id: UUID, store_id: UUID, since: timedelta):
+async def count_recent(session: AsyncSession, *, user_id: UUID, since: timedelta):
     count = await session.scalar(
         select(func.count())
         .select_from(Order)
         .where(
             Order.user_id == user_id,
-            Order.store_id == store_id,
             Order.created_at > func.now() - since,
         )
     )
     return count or 0
 
 
-async def count_open_cash(session: AsyncSession, *, user_id: UUID, store_id: UUID) -> int:
-    """Cash orders of this customer at this store that still hold stock."""
+async def count_open_cash(session: AsyncSession, *, user_id: UUID) -> int:
+    """Cash orders of this customer that still hold stock."""
     count = await session.scalar(
         select(func.count())
         .select_from(Order)
         .where(
             Order.user_id == user_id,
-            Order.store_id == store_id,
             Order.payment_method == PaymentMethod.COD,
             Order.status.in_(state.OPEN),
         )
@@ -80,11 +77,11 @@ async def count_open_cash(session: AsyncSession, *, user_id: UUID, store_id: UUI
     return count or 0
 
 
-async def next_order_number(session: AsyncSession, store_id: UUID) -> int:
-    """The store's next order number. Waits for any other order being placed there."""
-    statement = insert(OrderCounter).values(store_id=store_id, last_number=FIRST_ORDER_NUMBER)
+async def next_order_number(session: AsyncSession) -> int:
+    """The next order number. Waits for any other order being placed."""
+    statement = insert(OrderCounter).values(id=COUNTER_ROW, last_number=FIRST_ORDER_NUMBER)
     statement = statement.on_conflict_do_update(
-        index_elements=[OrderCounter.store_id],
+        index_elements=[OrderCounter.id],
         set_={"last_number": OrderCounter.last_number + 1},
     ).returning(OrderCounter.last_number)
     return (await session.execute(statement)).scalar_one()
@@ -113,14 +110,11 @@ async def list_own_orders(
     session: AsyncSession,
     *,
     user_id: UUID,
-    store_id: UUID | None,
     before: UUID | None,
     limit: int,
 ) -> Sequence[Order]:
     """Newest first. Order ids are time-ordered, so the id is the cursor."""
     query = select(Order).where(Order.user_id == user_id)
-    if store_id is not None:
-        query = query.where(Order.store_id == store_id)
     if before is not None:
         query = query.where(Order.id < before)
     result = await session.scalars(query.order_by(Order.id.desc()).limit(limit + 1))
@@ -160,22 +154,15 @@ async def lock_overdue_unpaid(
 # --- staff ------------------------------------------------------------------
 
 
-def _in_store(scope: StoreScope) -> ColumnElement[bool]:
-    return and_(Order.tenant_id == scope.tenant_id, Order.store_id == scope.store_id)
-
-
-async def get_store_order(
-    session: AsyncSession, scope: StoreScope, order_id: UUID, *, lock: bool = False
-) -> Order | None:
-    query = select(Order).where(_in_store(scope), Order.id == order_id)
+async def get_order(session: AsyncSession, order_id: UUID, *, lock: bool = False) -> Order | None:
+    query = select(Order).where(Order.id == order_id)
     if lock:
         query = query.with_for_update().execution_options(populate_existing=True)
     return await session.scalar(query)
 
 
-async def list_store_orders(
+async def list_orders(
     session: AsyncSession,
-    scope: StoreScope,
     *,
     statuses: Sequence[OrderStatus],
     fulfillment: Fulfillment | None,
@@ -185,7 +172,7 @@ async def list_store_orders(
     limit: int,
 ) -> Sequence[Order]:
     """Newest first. Orders still waiting for payment are listed only when asked for."""
-    query = select(Order).where(_in_store(scope))
+    query = select(Order)
     if statuses:
         query = query.where(Order.status.in_(statuses))
     else:
@@ -234,17 +221,17 @@ def on_delivery_screen() -> ColumnElement[bool]:
 
 
 async def get_delivery(
-    session: AsyncSession, scope: StoreScope, order_id: UUID, *, lock: bool = False
+    session: AsyncSession, order_id: UUID, *, lock: bool = False
 ) -> Order | None:
-    query = select(Order).where(_in_store(scope), on_delivery_screen(), Order.id == order_id)
+    query = select(Order).where(on_delivery_screen(), Order.id == order_id)
     if lock:
         query = query.with_for_update().execution_options(populate_existing=True)
     return await session.scalar(query)
 
 
-async def list_deliveries(session: AsyncSession, scope: StoreScope, limit: int) -> Sequence[Order]:
+async def list_deliveries(session: AsyncSession, limit: int) -> Sequence[Order]:
     """Oldest first: the order that has waited longest is at the top."""
     result = await session.scalars(
-        select(Order).where(_in_store(scope), on_delivery_screen()).order_by(Order.id).limit(limit)
+        select(Order).where(on_delivery_screen()).order_by(Order.id).limit(limit)
     )
     return result.all()

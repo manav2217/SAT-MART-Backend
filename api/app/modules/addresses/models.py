@@ -9,7 +9,7 @@ from app.modules.identity.models import User
 
 
 class Address(TimestampMixin, Base):
-    """A customer's delivery address. Belongs to the user, not to any store."""
+    """A customer's delivery address. Belongs to the user."""
 
     __tablename__ = "addresses"
 

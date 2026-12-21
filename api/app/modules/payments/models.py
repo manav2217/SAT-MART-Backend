@@ -2,14 +2,13 @@ import enum
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import BigInteger, Enum, ForeignKey, ForeignKeyConstraint, Index, String
+from sqlalchemy import BigInteger, Enum, ForeignKey, Index, String
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.core.db import Base, TimestampMixin, enum_values
 from app.core.ids import uuid7
 from app.modules.orders.models import Order
-from app.modules.tenancy.models import Store, Tenant
 
 
 class PaymentRecordStatus(enum.StrEnum):
@@ -23,14 +22,9 @@ class Payment(TimestampMixin, Base):
     """One attempt to pay for an order through the payment provider."""
 
     __tablename__ = "payments"
-    __table_args__ = (
-        ForeignKeyConstraint(["store_id", "tenant_id"], [Store.id, Store.tenant_id]),
-        Index("ix_payments_order_id", "order_id"),
-    )
+    __table_args__ = (Index("ix_payments_order_id", "order_id"),)
 
     id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid7)
-    tenant_id: Mapped[UUID] = mapped_column(ForeignKey(Tenant.id))
-    store_id: Mapped[UUID] = mapped_column()
     order_id: Mapped[UUID] = mapped_column(ForeignKey(Order.id, ondelete="CASCADE"))
     provider: Mapped[str] = mapped_column(String(20), server_default="razorpay")
     # The provider's id for this attempt. This is how its callbacks find our row.

@@ -1,4 +1,4 @@
-"""Catalogue: what customers can browse, what staff can change, and store isolation."""
+"""Catalogue: what customers can browse and what staff can change."""
 
 from decimal import Decimal
 from typing import Any
@@ -11,32 +11,27 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.ids import uuid7
 from app.modules.catalogue.models import Category, Item, ItemSource
-from app.modules.tenancy.permissions import Role
+from app.modules.shop.permissions import Role
 from tests.conftest import as_user
-from tests.helpers import Shop, add_member, add_store, make_shop
+from tests.helpers import Shop, add_member, make_shop
 
 
 async def add_item(session: AsyncSession, shop: Shop, name: str, **values: Any) -> Item:
-    item = Item(
-        tenant_id=shop.tenant_id,
-        store_id=shop.store_id,
-        name=name,
-        **({"price_paise": 1000, "mrp_paise": 1000, "stock": 5} | values),
-    )
+    item = Item(name=name, **({"price_paise": 1000, "mrp_paise": 1000, "stock": 5} | values))
     session.add(item)
     await session.flush()
     return item
 
 
 async def add_category(session: AsyncSession, shop: Shop, name: str, **values: Any) -> Category:
-    category = Category(tenant_id=shop.tenant_id, store_id=shop.store_id, name=name, **values)
+    category = Category(name=name, **values)
     session.add(category)
     await session.flush()
     return category
 
 
-def image_path(shop: Shop, name: str = "a.jpg") -> str:
-    return f"{shop.tenant_id}/{shop.store_id}/{name}"
+def image_path(name: str = "a.jpg") -> str:
+    return f"catalogue/{name}"
 
 
 # --- customers --------------------------------------------------------------
@@ -46,7 +41,7 @@ async def test_customers_browse_without_signing_in(
     api: AsyncClient, db_session: AsyncSession
 ) -> None:
     shop = await make_shop(db_session, "sat-mart")
-    category = await add_category(db_session, shop, "Kirana", image_path=image_path(shop, "k.png"))
+    category = await add_category(db_session, shop, "Kirana", image_path=image_path("k.png"))
     item = await add_item(
         db_session,
         shop,
@@ -65,7 +60,7 @@ async def test_customers_browse_without_signing_in(
         {
             "id": str(category.id),
             "name": "Kirana",
-            "image_url": f"https://img.test/{image_path(shop, 'k.png')}",
+            "image_url": f"https://img.test/{image_path('k.png')}",
             "sort_order": 0,
         }
     ]
@@ -202,18 +197,16 @@ async def test_items_are_fetched_by_id_for_a_saved_cart(
     api: AsyncClient, db_session: AsyncSession
 ) -> None:
     shop = await make_shop(db_session, "sat-mart")
-    other = await make_shop(db_session, "other-mart")
     salt = await add_item(db_session, shop, "Salt")
     sugar = await add_item(db_session, shop, "Sugar")
     await add_item(db_session, shop, "Tea")
     hidden = await add_item(db_session, shop, "Hidden", is_active=False)
-    theirs = await add_item(db_session, other, "Theirs")
     url = f"{shop.public}/items"
 
-    wanted = [str(i.id) for i in (sugar, salt, hidden, theirs)]
+    wanted = [*(str(i.id) for i in (sugar, salt, hidden)), str(uuid7())]
     found = await api.get(url, params={"ids": wanted})
 
-    # What is no longer on sale, or belongs to another shop, is left out.
+    # What is no longer on sale, or does not exist, is left out.
     assert [item["name"] for item in found.json()["items"]] == ["Salt", "Sugar"]
     assert (await api.get(url, params={"ids": ["not-an-id"]})).status_code == 422
     too_many = [str(salt.id)] * 101
@@ -224,13 +217,11 @@ async def test_items_are_counted_with_the_same_filters_as_the_list(
     api: AsyncClient, db_session: AsyncSession
 ) -> None:
     shop = await make_shop(db_session, "sat-mart")
-    other = await make_shop(db_session, "other-mart")
     kirana = await add_category(db_session, shop, "Kirana")
     await add_item(db_session, shop, "Tata Salt", category_id=kirana.id, is_featured=True)
     await add_item(db_session, shop, "Tata Tea", category_id=kirana.id)
     await add_item(db_session, shop, "Soap")
     await add_item(db_session, shop, "Hidden", is_active=False)
-    await add_item(db_session, other, "Tata Salt")
     url = f"{shop.public}/items/count"
 
     async def count(**params: str) -> int:
@@ -243,7 +234,6 @@ async def test_items_are_counted_with_the_same_filters_as_the_list(
     assert await count(featured="true") == 1
     assert await count(q="tata") == 2
     assert await count(q="nothing like this") == 0
-    assert (await api.get(f"{other.public}/items/count")).json() == {"count": 1}
 
 
 @pytest.mark.parametrize(
@@ -319,61 +309,6 @@ async def test_items_filter_by_category_and_featured(
     assert [i["name"] for i in featured.json()["items"]] == ["Fortune Oil"]
 
 
-async def test_one_shop_never_shows_another_shops_catalogue(
-    api: AsyncClient, db_session: AsyncSession
-) -> None:
-    mine = await make_shop(db_session, "sat-mart")
-    other = await make_shop(db_session, "other-shop")
-    theirs = await add_item(db_session, other, "Their item")
-    await add_category(db_session, other, "Their category")
-
-    assert (await api.get(f"{mine.public}/items")).json()["items"] == []
-    assert (await api.get(f"{mine.public}/categories")).json() == []
-    assert (await api.get(f"{mine.public}/items/{theirs.id}")).status_code == 404
-    # Staff of one shop cannot reach the other's item through their own shop either.
-    assert (
-        await api.get(f"{mine.admin}/items/{theirs.id}", headers=as_user(mine.owner))
-    ).status_code == 404
-    assert (
-        await api.patch(
-            f"{mine.admin}/items/{theirs.id}",
-            json={"is_active": False},
-            headers=as_user(mine.owner),
-        )
-    ).status_code == 404
-    assert (await api.get(f"{other.admin}/items", headers=as_user(mine.owner))).status_code == 404
-
-
-async def test_two_outlets_of_one_business_have_separate_catalogues(
-    api: AsyncClient, db_session: AsyncSession
-) -> None:
-    main = await make_shop(db_session, "sat-mart")
-    branch = await add_store(db_session, main, "sat-mart-branch")
-    branch_item = await add_item(db_session, branch, "Branch only")
-    branch_category = await add_category(db_session, branch, "Branch category")
-    headers = as_user(main.owner)
-
-    assert (await api.get(f"{main.public}/items")).json()["items"] == []
-    assert (await api.get(f"{main.admin}/categories", headers=headers)).json() == []
-    assert (
-        await api.get(f"{main.admin}/items/{branch_item.id}", headers=headers)
-    ).status_code == 404
-    assert (
-        await api.delete(f"{main.admin}/categories/{branch_category.id}", headers=headers)
-    ).status_code == 404
-    # The same owner does reach it through the branch.
-    assert (
-        await api.get(f"{branch.admin}/items/{branch_item.id}", headers=headers)
-    ).status_code == 200
-
-
-async def test_a_closed_or_unknown_shop_is_not_found(
-    api: AsyncClient, db_session: AsyncSession
-) -> None:
-    assert (await api.get(f"/v1/stores/{uuid7()}/items")).status_code == 404
-    assert (await api.get("/v1/stores/not-an-id/items")).status_code == 422
-
-
 # --- staff: items -----------------------------------------------------------
 
 
@@ -431,7 +366,7 @@ async def test_staff_change_what_the_shop_owns_on_a_synced_item(
             "category_id": str(category.id),
             "is_featured": True,
             "is_active": False,
-            "image_path": image_path(shop),
+            "image_path": image_path(),
         },
         headers=as_user(shop.owner),
     )
@@ -442,7 +377,7 @@ async def test_staff_change_what_the_shop_owns_on_a_synced_item(
     assert body["category_id"] == str(category.id)
     assert body["is_featured"] is True
     assert body["is_active"] is False
-    assert body["image_url"] == f"https://img.test/{image_path(shop)}"
+    assert body["image_url"] == f"https://img.test/{image_path()}"
 
 
 @pytest.mark.parametrize("field", ["name", "price_paise", "mrp_paise", "stock", "barcode"])
@@ -492,22 +427,20 @@ async def test_a_required_field_cannot_be_set_to_null(
     assert response.status_code == 422
 
 
-async def test_an_item_cannot_use_another_shops_category_or_image(
+async def test_an_item_cannot_use_an_unknown_category_or_a_foreign_image(
     api: AsyncClient, db_session: AsyncSession
 ) -> None:
     mine = await make_shop(db_session, "sat-mart")
-    other = await make_shop(db_session, "other-shop")
-    their_category = await add_category(db_session, other, "Theirs")
     item = await add_item(db_session, mine, "Pickle")
 
     category = await api.patch(
         f"{mine.admin}/items/{item.id}",
-        json={"category_id": str(their_category.id)},
+        json={"category_id": str(uuid7())},
         headers=as_user(mine.owner),
     )
     image = await api.patch(
         f"{mine.admin}/items/{item.id}",
-        json={"image_path": image_path(other)},
+        json={"image_path": "elsewhere/a.jpg"},
         headers=as_user(mine.owner),
     )
 
@@ -515,12 +448,14 @@ async def test_an_item_cannot_use_another_shops_category_or_image(
     assert (image.status_code, image.json()["code"]) == (422, "image.invalid_path")
 
 
-@pytest.mark.parametrize("path", ["a.jpg", "../x.jpg", "{prefix}", "{prefix}a/b.jpg", "{prefix}.."])
+@pytest.mark.parametrize(
+    "path", ["a.jpg", "../x.jpg", "{prefix}", "{prefix}a/b.jpg", "{prefix}..", "catalogue"]
+)
 async def test_a_made_up_image_path_is_refused(
     api: AsyncClient, db_session: AsyncSession, path: str
 ) -> None:
     shop = await make_shop(db_session, "sat-mart")
-    path = path.replace("{prefix}", f"{shop.tenant_id}/{shop.store_id}/")
+    path = path.replace("{prefix}", "catalogue/")
 
     response = await api.post(
         f"{shop.admin}/categories",
@@ -532,15 +467,29 @@ async def test_a_made_up_image_path_is_refused(
     assert response.json()["code"] == "image.invalid_path"
 
 
-async def test_the_database_refuses_a_category_of_another_store(
+async def test_the_database_refuses_a_category_that_does_not_exist(
     db_session: AsyncSession,
 ) -> None:
     mine = await make_shop(db_session, "sat-mart")
-    other = await make_shop(db_session, "other-shop")
-    their_category = await add_category(db_session, other, "Theirs")
 
     with pytest.raises(IntegrityError):
-        await add_item(db_session, mine, "Pickle", category_id=their_category.id)
+        await add_item(db_session, mine, "Pickle", category_id=uuid7())
+
+
+async def test_an_image_uploaded_before_the_single_shop_change_stays_valid(
+    api: AsyncClient, db_session: AsyncSession
+) -> None:
+    shop = await make_shop(db_session, "sat-mart")
+    old_path = f"{uuid7()}/{uuid7()}/a.jpg"
+
+    response = await api.post(
+        f"{shop.admin}/categories",
+        json={"name": "Kirana", "image_path": old_path},
+        headers=as_user(shop.owner),
+    )
+
+    assert response.status_code == 201
+    assert response.json()["image_path"] == old_path
 
 
 async def test_staff_list_items_including_hidden_ones(
@@ -595,7 +544,7 @@ async def test_deleting_a_category_keeps_its_items(
     headers = as_user(shop.owner)
     await api.post(
         f"{shop.admin}/banners",
-        json={"image_path": image_path(shop), "category_id": str(category.id)},
+        json={"image_path": image_path(), "category_id": str(category.id)},
         headers=headers,
     )
 
@@ -618,12 +567,12 @@ async def test_staff_manage_banners_and_customers_see_active_ones(
 
     first = await api.post(
         f"{shop.admin}/banners",
-        json={"title": "Diwali", "image_path": image_path(shop, "d.jpg"), "sort_order": 2},
+        json={"title": "Diwali", "image_path": image_path("d.jpg"), "sort_order": 2},
         headers=headers,
     )
     second = await api.post(
         f"{shop.admin}/banners",
-        json={"image_path": image_path(shop, "s.jpg"), "sort_order": 1},
+        json={"image_path": image_path("s.jpg"), "sort_order": 1},
         headers=headers,
     )
     assert (first.status_code, second.status_code) == (201, 201)
@@ -688,24 +637,23 @@ async def test_the_staff_catalogue_needs_a_login(
 
 async def test_name_search_uses_the_trigram_index(owner_session: AsyncSession) -> None:
     # As the owner, who may ANALYZE. Proves the index fits the query the API
-    # runs (store filter plus ILIKE on a varchar column). On test-sized data the
+    # runs (ILIKE on a varchar column). On test-sized data the
     # planner rightly prefers reading the table, so that choice is turned off.
     shop = await make_shop(owner_session, "sat-mart")
     await owner_session.execute(
         text(
-            "INSERT INTO app.items (id, tenant_id, store_id, name, price_paise, mrp_paise) "
-            "SELECT gen_random_uuid(), :tenant, :store, 'Item ' || n, 1000, 1000 "
+            "INSERT INTO app.items (id, name, price_paise, mrp_paise) "
+            "SELECT gen_random_uuid(), 'Item ' || n, 1000, 1000 "
             "FROM generate_series(1, 20000) AS n"
-        ),
-        {"tenant": shop.tenant_id, "store": shop.store_id},
+        )
     )
     await add_item(owner_session, shop, "Tata Salt")
     await owner_session.execute(text("ANALYZE app.items"))
     await owner_session.execute(text("SET LOCAL enable_seqscan = off"))
     plan = "\n".join(
         await owner_session.scalars(
-            text("EXPLAIN SELECT id FROM app.items WHERE store_id = :s AND name ILIKE :q"),
-            {"s": shop.store_id, "q": "%salt%"},
+            text("EXPLAIN SELECT id FROM app.items WHERE name ILIKE :q"),
+            {"q": "%salt%"},
         )
     )
     assert "ix_items_name_trgm" in plan
