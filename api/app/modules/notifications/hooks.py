@@ -52,8 +52,19 @@ def order_status_changed(
     )
 
 
-def refund_needed(session: AsyncSession, order: Order, *, paid_twice: str | None = None) -> None:
-    message = messages.refund_needed(order, paid_twice=paid_twice)
+def refund_needed(
+    session: AsyncSession,
+    order: Order,
+    *,
+    paid_twice: str | None = None,
+    auto_failed: str | None = None,
+) -> None:
+    """Staff must refund by hand: there is no automatic refund, or it failed."""
+    message = messages.refund_needed(order, paid_twice=paid_twice, auto_failed=auto_failed)
     session.add(_notice(order, StaffNoticeKind.REFUND_NEEDED, message))
-    payload = {"order_id": str(order.id)} | ({"paid_twice": paid_twice} if paid_twice else {})
+    payload = (
+        {"order_id": str(order.id)}
+        | ({"paid_twice": paid_twice} if paid_twice else {})
+        | ({"auto_failed": auto_failed} if auto_failed else {})
+    )
     session.add(OutboxEvent(kind=REFUND_NEEDED, payload=payload))

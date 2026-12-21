@@ -1,4 +1,4 @@
-from datetime import datetime
+from datetime import datetime, time
 from uuid import UUID
 
 from sqlalchemy import (
@@ -10,6 +10,7 @@ from sqlalchemy import (
     Index,
     SmallInteger,
     String,
+    Time,
     true,
 )
 from sqlalchemy.dialects.postgresql import ARRAY
@@ -37,6 +38,7 @@ class ShopSettings(TimestampMixin, Base):
         CheckConstraint("delivery_fee_paise >= 0", name="delivery_fee_not_negative"),
         CheckConstraint("min_order_paise >= 0", name="min_order_not_negative"),
         CheckConstraint("payment_window_minutes BETWEEN 5 AND 120", name="payment_window_in_range"),
+        CheckConstraint("opens_at <> closes_at", name="hours_not_empty"),
     )
 
     id: Mapped[int] = mapped_column(SmallInteger, primary_key=True, default=SHOP_ROW)
@@ -45,6 +47,10 @@ class ShopSettings(TimestampMixin, Base):
     phone: Mapped[str | None] = mapped_column(String(32))
     address: Mapped[str | None] = mapped_column(String(500))
     is_open: Mapped[bool] = mapped_column(server_default=true())
+    # Opening hours in `timezone`, the same every day. Orders placed outside
+    # them are still taken, and wait for the shop to open.
+    opens_at: Mapped[time] = mapped_column(Time, server_default="10:00")
+    closes_at: Mapped[time] = mapped_column(Time, server_default="22:00")
     delivery_enabled: Mapped[bool] = mapped_column(server_default=true())
     pickup_enabled: Mapped[bool] = mapped_column(server_default=true())
     cod_enabled: Mapped[bool] = mapped_column(server_default=true())

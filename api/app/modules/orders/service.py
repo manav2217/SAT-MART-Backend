@@ -31,6 +31,7 @@ from app.modules.orders.models import (
     PaymentStatus,
 )
 from app.modules.orders.schemas import DeliveryAction, OrderCreate
+from app.modules.payments import refunds
 from app.modules.shop import rules as shop_rules
 
 # Stops scripted order spam: this many orders per customer in the window.
@@ -200,6 +201,8 @@ async def place_order(
 
     online = data.payment_method is PaymentMethod.ONLINE
     now = datetime.now(UTC)
+    # Outside opening hours the order is still taken; it waits for the shop.
+    scheduled_for = rules.next_opening(now)
     order = Order(
         order_no=await repository.next_order_number(session),
         user_id=user.id,
@@ -220,6 +223,7 @@ async def place_order(
             now + timedelta(minutes=rules.payment_window_minutes) if online else None
         ),
         stock_reserved=True,
+        scheduled_for=scheduled_for,
     )
     session.add(order)
     await session.flush()
@@ -288,7 +292,8 @@ async def transition(
         # The customer has paid for something they will not get.
         order.payment_status = PaymentStatus.REFUND_PENDING
         if order.payment_method is PaymentMethod.ONLINE:
-            notify.refund_needed(session, order)
+            # Given back through the provider by itself (payments/refunds.py).
+            await refunds.queue_for_cancelled_order(session, order)
 
     session.add(
         OrderEvent(
@@ -417,6 +422,8 @@ async def staff_mark_refunded(session: AsyncSession, order_id: UUID, *, user_id:
         return order
     if order.payment_status is not PaymentStatus.REFUND_PENDING:
         raise _refuse("order.no_refund_due", "No refund is due for this order")
+    # Stops the automatic refund, or refuses if it is already under way.
+    await refunds.before_manual_refund(session, order)
     order.payment_status = PaymentStatus.REFUNDED
     _payment_note(session, order, user_id, "Refund made")
     await session.flush()

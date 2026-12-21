@@ -88,7 +88,7 @@ async def test_staff_see_the_stores_orders_newest_first(
     # The order nobody has paid for yet is not the shop's business.
     assert [row["id"] for row in body["items"]] == [second["id"], first["id"]]
     assert body["next_cursor"] is None
-    assert body["items"][0] | {"created_at": None} == {
+    assert body["items"][0] | {"created_at": None, "scheduled_for": None} == {
         "id": second["id"],
         "order_no": 1002,
         "status": "placed",
@@ -99,6 +99,7 @@ async def test_staff_see_the_stores_orders_newest_first(
         "customer_name": "Asha Patel",
         "customer_phone": "9876543210",
         "created_at": None,
+        "scheduled_for": None,
     }
 
     async def ids(query: str) -> list[str]:

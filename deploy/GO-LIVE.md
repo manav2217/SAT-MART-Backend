@@ -59,7 +59,8 @@ Follow [README](README.md) steps 1 to 7, in one terminal session:
       on. The app's own payment check trusts the signed checkout result; with
       manual capture an authorised but uncaptured payment would count as paid.
 - [ ] Razorpay > Webhooks: `$API_URL/v1/webhooks/razorpay` with
-      `payment.captured`, `payment.failed` and `order.paid`, and the secret in
+      `payment.captured`, `payment.failed`, `order.paid`, `refund.processed`
+      and `refund.failed`, and the secret in
       `satmart-razorpay-webhook-secret` ([README step 8](README.md#8-razorpay)).
 - [ ] Live key id in `RAZORPAY_KEY_ID`, live key secret in Secret Manager.
 

@@ -1,3 +1,4 @@
+from datetime import UTC, datetime, time
 from typing import Annotated, Self
 from uuid import UUID
 
@@ -7,6 +8,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.db import get_session
+from app.core.errors import AppError
 from app.modules.identity.deps import CurrentUser
 from app.modules.identity.models import User
 from app.modules.shop import rules
@@ -75,6 +77,8 @@ class ShopRulesOut(BaseModel):
     phone: str | None
     address: str | None
     is_open: bool
+    opens_at: time
+    closes_at: time
     delivery_enabled: bool
     pickup_enabled: bool
     cod_enabled: bool
@@ -96,6 +100,12 @@ class Storefront(BaseModel):
 
     name: str
     rules: ShopRulesOut
+    # Switched on and within its hours. Orders are taken while it is closed
+    # but switched on: they wait for `next_opening_at`.
+    open_now: bool
+    # When a shop outside its hours opens next. Null while it is open, and
+    # while it is switched off (it then takes no orders).
+    next_opening_at: datetime | None
 
 
 class ShopSettingsPatch(BaseModel):
@@ -105,6 +115,8 @@ class ShopSettingsPatch(BaseModel):
     phone: Annotated[str | None, Field(max_length=32)] = None
     address: Annotated[str | None, Field(max_length=500)] = None
     is_open: bool | None = None
+    opens_at: time | None = None
+    closes_at: time | None = None
     delivery_enabled: bool | None = None
     pickup_enabled: bool | None = None
     cod_enabled: bool | None = None
@@ -128,7 +140,13 @@ class ShopSettingsPatch(BaseModel):
 @router.get("/shop")
 async def read_storefront(session: Session) -> Storefront:
     shop = await rules.get_rules(session)
-    return Storefront(name=shop.name, rules=ShopRulesOut.model_validate(shop))
+    now = datetime.now(UTC)
+    return Storefront(
+        name=shop.name,
+        rules=ShopRulesOut.model_validate(shop),
+        open_now=shop.open_now(now),
+        next_opening_at=shop.next_opening(now),
+    )
 
 
 @router.get("/admin/settings")
@@ -147,4 +165,17 @@ async def update_shop_settings(
     changes = {name: getattr(patch, name) for name in patch.model_fields_set}
     if "name" in changes:
         changes["name"] = str(changes["name"]).strip()
+    for name in ("opens_at", "closes_at"):
+        if name in changes:
+            # Minutes are enough; seconds would only confuse the dashboard.
+            changes[name] = changes[name].replace(second=0, microsecond=0, tzinfo=None)
+    if {"opens_at", "closes_at"} & changes.keys():
+        current = await rules.get_rules(session)
+        if changes.get("opens_at", current.opens_at) == changes.get("closes_at", current.closes_at):
+            raise AppError(
+                422,
+                "shop.hours_empty",
+                "Opening and closing times cannot be the same",
+                "Choose different times. Closing before opening means open past midnight.",
+            )
     return ShopSettingsOut.model_validate(await rules.update_rules(session, changes))

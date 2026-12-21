@@ -17,10 +17,12 @@ from app.modules.orders.schemas import (
     DeliveryActionIn,
     OrderEventOut,
     OrderOut,
+    RefundOut,
     StaffOrderOut,
     StaffOrderSummary,
     StatusChange,
 )
+from app.modules.payments import refunds
 from app.modules.shop.context import StaffContext, require
 from app.modules.shop.permissions import Permission
 
@@ -33,6 +35,8 @@ Refunder = Annotated[StaffContext, Depends(require(Permission.ORDERS_REFUND))]
 Deliverer = Annotated[StaffContext, Depends(require(Permission.DELIVERIES))]
 # Listed first on a route, so it finishes last: after the change is saved.
 Announce = Depends(deliver_soon)
+# The same for refunds the change queued.
+RefundSoon = Depends(refunds.refund_soon)
 MAX_DELIVERIES = 200
 
 
@@ -41,6 +45,7 @@ async def _staff_order_out(session: AsyncSession, order: Order) -> StaffOrderOut
     return StaffOrderOut(
         **(await order_out(session, order)).model_dump(),
         history=[OrderEventOut.model_validate(event) for event in events],
+        refunds=[RefundOut.model_validate(r) for r in await refunds.for_order(session, order.id)],
     )
 
 
@@ -88,14 +93,16 @@ async def read_order(_: Reader, order_id: UUID, session: Session) -> StaffOrderO
     return await _staff_order_out(session, order)
 
 
-@router.post("/orders/{order_id}/status", dependencies=[Announce])
+@router.post("/orders/{order_id}/status", dependencies=[Announce, RefundSoon])
 async def change_order_status(
     context: Manager, order_id: UUID, change: StatusChange, session: Session
 ) -> StaffOrderOut:
     """Moves the order one step on, or cancels it.
 
     placed → confirmed → packed → out_for_delivery or ready_for_pickup → completed.
-    Cancelling frees the order's stock; if it was paid, a refund becomes due.
+    Cancelling frees the order's stock. If it was paid online, the payment is
+    refunded through Razorpay by itself (see `refunds`); paid in cash, a refund
+    becomes due.
     """
     order = await service.staff_set_status(
         session, order_id, change.status, user_id=context.user_id, note=change.note
@@ -112,11 +119,21 @@ async def record_cash_received(context: Manager, order_id: UUID, session: Sessio
 
 @router.post("/orders/{order_id}/refunded")
 async def record_refund_made(context: Refunder, order_id: UUID, session: Session) -> StaffOrderOut:
-    """Records that the customer got their money back.
-
-    The refund itself is made in the payment provider's dashboard (or in cash).
-    """
+    """Records that the customer got their money back by hand (cash, or the
+    provider's dashboard). Stops an automatic refund that has not started;
+    refused while one is under way."""
     order = await service.staff_mark_refunded(session, order_id, user_id=context.user_id)
+    return await _staff_order_out(session, order)
+
+
+@router.post("/orders/{order_id}/refund/retry", dependencies=[RefundSoon])
+async def retry_refund(context: Refunder, order_id: UUID, session: Session) -> StaffOrderOut:
+    """Tries a failed automatic refund again."""
+    order = await repository.get_order(session, order_id, lock=True)
+    if order is None:
+        raise not_found("order")
+    await refunds.retry(session, order, user_id=context.user_id)
+    await session.flush()
     return await _staff_order_out(session, order)
 
 

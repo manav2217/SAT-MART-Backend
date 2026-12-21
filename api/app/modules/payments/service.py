@@ -17,12 +17,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.errors import AppError, not_found
 from app.modules.identity.models import User
-from app.modules.notifications import hooks as notify
 from app.modules.orders import repository as order_repository
 from app.modules.orders import service as order_service
 from app.modules.orders.models import Actor, Order, OrderStatus, PaymentMethod, PaymentStatus
+from app.modules.payments import refunds
 from app.modules.payments.gateway import GatewayError, PaymentGateway
-from app.modules.payments.models import Payment, PaymentRecordStatus
+from app.modules.payments.models import Payment, PaymentRecordStatus, RefundReason
 
 logger = logging.getLogger(__name__)
 
@@ -214,7 +214,7 @@ async def mark_paid(
             if provider_payment_id not in extra:
                 logger.error("second payment received for order %s", order.id)
                 payment.raw = {**raw_so_far, "extra_payments": [*extra, provider_payment_id]}
-                notify.refund_needed(session, order, paid_twice=provider_payment_id)
+                await _refund_extra(session, order, provider_payment_id, amount_paise, payment)
                 await session.flush()
         return True
 
@@ -225,10 +225,10 @@ async def mark_paid(
     payment.raw = raw
 
     if order.payment_status is PaymentStatus.PAID:
-        # A second payment for an order already paid: that money must go back.
-        # The order stays paid; the owner refunds this payment by hand.
+        # A second payment for an order already paid: that money goes back.
+        # The order stays paid.
         logger.error("second payment received for order %s", order.id)
-        notify.refund_needed(session, order, paid_twice=provider_payment_id)
+        await _refund_extra(session, order, provider_payment_id, amount_paise, payment)
     elif order.status is OrderStatus.PENDING_PAYMENT:
         order.payment_status = PaymentStatus.PAID
         await order_service.transition(
@@ -236,13 +236,30 @@ async def mark_paid(
         )
     elif order.status is OrderStatus.CANCELLED:
         # The money arrived after the order was cancelled or ran out of time.
-        # The order stays cancelled (its stock may be gone); staff refund it.
+        # The order stays cancelled (its stock may be gone); the money goes back.
         order.payment_status = PaymentStatus.REFUND_PENDING
-        notify.refund_needed(session, order)
+        await refunds.queue_for_cancelled_order(session, order)
     else:
         order.payment_status = PaymentStatus.PAID
     await session.flush()
     return True
+
+
+async def _refund_extra(
+    session: AsyncSession,
+    order: Order,
+    provider_payment_id: str,
+    amount_paise: int | None,
+    payment: Payment,
+) -> None:
+    """Gives back a second payment for an order already paid."""
+    await refunds.queue(
+        session,
+        order,
+        provider_payment_id=provider_payment_id,
+        amount_paise=amount_paise or payment.amount_paise,
+        reason=RefundReason.PAID_TWICE,
+    )
 
 
 async def mark_failed(
@@ -272,6 +289,12 @@ async def mark_failed(
 async def handle_webhook(session: AsyncSession, event: dict[str, Any]) -> str:
     """Applies one provider event. Returns what was done, for the log."""
     name = event.get("event")
+    if isinstance(name, str) and name.startswith("refund."):
+        refund = _dig(event, "payload", "refund", "entity")
+        if not isinstance(refund.get("id"), str) or not isinstance(refund.get("payment_id"), str):
+            return "ignored"
+        known = await refunds.apply_event(session, refund)
+        return "applied" if known else "unknown_refund"
     entity = _dig(event, "payload", "payment", "entity")
     provider_order_id = entity.get("order_id")
     provider_payment_id = entity.get("id")

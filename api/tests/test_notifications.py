@@ -12,7 +12,7 @@ from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
 from fastapi import FastAPI
 from httpx import AsyncClient
-from sqlalchemy import select
+from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import Settings, get_settings
@@ -28,6 +28,8 @@ from app.modules.notifications.push import (
     target,
 )
 from app.modules.orders.models import Fulfillment, Order, OrderStatus, PaymentMethod, PaymentStatus
+from app.modules.payments import refunds
+from app.modules.payments.models import Refund
 from tests.conftest import FakeRazorpay, as_user
 from tests.helpers import Shop, make_shop
 from tests.test_orders import ME, cart, placed
@@ -189,7 +191,7 @@ async def test_an_unpaid_order_that_is_dropped_is_never_mentioned(
     assert sender.sent == []
 
 
-async def test_a_refund_that_is_due_is_put_in_front_of_the_shop(
+async def test_a_refund_is_put_in_front_of_the_shop_only_if_it_cannot_be_made(
     api: AsyncClient, db_session: AsyncSession, razorpay: FakeRazorpay
 ) -> None:
     shop, salt = await a_shop(db_session)
@@ -197,13 +199,23 @@ async def test_a_refund_that_is_due_is_put_in_front_of_the_shop(
 
     await move(api, shop, order["id"], "cancelled")
 
+    # Refunded through Razorpay by itself: nothing for staff to do.
+    assert "refund_needed" not in [notice.kind.value for notice in await notices(db_session)]
+
+    razorpay.refuse_refunds = "Insufficient balance"
+    for _ in range(refunds.MAX_ATTEMPTS):
+        await db_session.execute(update(Refund).values(next_attempt_at=func.now()))
+        await refunds.send_due(db_session, razorpay.gateway)
+
     refund = (await notices(db_session))[-1]
-    assert (refund.kind.value, refund.title) == ("refund_needed", "Refund needed for order #1001")
-    assert refund.body == "₹54 was paid online for an order that is cancelled."
-    assert [event.kind for event in await queue(db_session)][-2:] == [
-        "order.refund_needed",
-        "order.status_changed",
-    ]
+    assert (refund.kind.value, refund.title) == (
+        "refund_needed",
+        "Automatic refund failed for order #1001",
+    )
+    assert refund.body == (
+        "Razorpay: Insufficient balance. Try the refund again from the order, or refund by hand."
+    )
+    assert [event.kind for event in await queue(db_session)][-1] == "order.refund_needed"
 
     # A cash order has no online payment to give back through the provider.
     cash = await placed(api, shop, cart((salt, 1)), "bina")
@@ -319,10 +331,8 @@ async def test_a_customer_is_not_told_about_their_own_cancellation_but_is_about_
     [(_, to_customer, _)] = [sent for sent in sender.sent if device("asha") in sent[0]]
     assert to_customer.title == "Order #1002 was cancelled"
     assert to_customer.body.startswith("Your payment will be refunded.")
-    assert sender.titles_for(device(shop.owner)) == [
-        "New order #1002 · ₹54",
-        "Refund needed for order #1002",
-    ]
+    # The refund is made by itself; staff hear only if it fails.
+    assert sender.titles_for(device(shop.owner)) == ["New order #1002 · ₹54"]
 
 
 async def test_a_pickup_order_is_not_offered_to_delivery_staff(

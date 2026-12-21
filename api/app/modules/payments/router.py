@@ -14,7 +14,7 @@ from app.modules.notifications.kick import deliver_soon
 from app.modules.orders import repository as order_repository
 from app.modules.orders.router import order_out
 from app.modules.orders.schemas import OrderOut
-from app.modules.payments import service
+from app.modules.payments import refunds, service
 from app.modules.payments.gateway import PaymentGateway, get_payment_gateway
 
 logger = logging.getLogger(__name__)
@@ -74,7 +74,10 @@ async def start_payment(
     )
 
 
-@router.post("/orders/{order_id}/payment/verify", dependencies=[Depends(deliver_soon)])
+@router.post(
+    "/orders/{order_id}/payment/verify",
+    dependencies=[Depends(deliver_soon), Depends(refunds.refund_soon)],
+)
 async def verify_payment(
     user: CurrentUser, order_id: UUID, result: PaymentResult, session: Session, gateway: Gateway
 ) -> OrderOut:
@@ -91,7 +94,11 @@ async def verify_payment(
     return await order_out(session, order)
 
 
-@router.post("/webhooks/razorpay", include_in_schema=False, dependencies=[Depends(deliver_soon)])
+@router.post(
+    "/webhooks/razorpay",
+    include_in_schema=False,
+    dependencies=[Depends(deliver_soon), Depends(refunds.refund_soon)],
+)
 async def razorpay_webhook(request: Request, session: Session, gateway: Gateway) -> dict[str, str]:
     """Called by Razorpay. Trusted only if the signature matches the exact bytes sent."""
     body = await request.body()

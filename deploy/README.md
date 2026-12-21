@@ -388,8 +388,10 @@ changing.
 ### 8. Razorpay
 
 Razorpay > Webhooks: add `$API_URL/v1/webhooks/razorpay` with the events
-`payment.captured`, `payment.failed` and `order.paid`, and the same secret as
-`satmart-razorpay-webhook-secret`.
+`payment.captured`, `payment.failed`, `order.paid`, `refund.processed` and
+`refund.failed`, and the same secret as `satmart-razorpay-webhook-secret`.
+(Refunds still finish without the two refund events: the API checks on them
+every 15 minutes. The events just make it immediate.)
 
 ### 9. Supabase sign-in, before anyone uses the system
 

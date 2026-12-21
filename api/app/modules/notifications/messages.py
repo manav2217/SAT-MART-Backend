@@ -133,8 +133,17 @@ def for_delivery(order: Order, previous: OrderStatus | None, status: OrderStatus
     )
 
 
-def refund_needed(order: Order, *, paid_twice: str | None = None) -> Message:
-    """paid_twice: the provider's id of an extra payment for an order already paid."""
+def refund_needed(
+    order: Order, *, paid_twice: str | None = None, auto_failed: str | None = None
+) -> Message:
+    """paid_twice: the provider's id of an extra payment for an order already paid.
+    auto_failed: why the automatic refund could not be made."""
+    if auto_failed:
+        return Message(
+            f"Automatic refund failed for order #{order.order_no}",
+            f"{auto_failed}. Try the refund again from the order, or refund by hand.",
+            _data(order, order.status),
+        )
     body = (
         f"{rupees(order.total_paise)} was paid a second time online (payment {paid_twice}). "
         "Refund that payment; the order itself is paid."

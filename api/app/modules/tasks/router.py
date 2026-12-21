@@ -16,6 +16,8 @@ from app.modules.diagnostics import router as diagnostics
 from app.modules.notifications import delivery
 from app.modules.notifications.push import PushSender, get_push_sender
 from app.modules.orders import service as order_service
+from app.modules.payments import refunds
+from app.modules.payments.gateway import PaymentGateway, get_payment_gateway
 from app.modules.tasks.auth import require_scheduler
 
 router = APIRouter(prefix="/internal/tasks", include_in_schema=False)
@@ -34,9 +36,14 @@ async def deliver_notifications(
     session: Annotated[AsyncSession, Depends(get_session, scope="function")],
     sender: Annotated[PushSender | None, Depends(get_push_sender)],
     settings: Annotated[Settings, Depends(get_settings)],
+    gateway: Annotated[PaymentGateway | None, Depends(get_payment_gateway)],
 ) -> dict[str, int]:
-    """Sends queued push notifications and retries failed ones. Run every minute."""
-    return await delivery.deliver_pending(session, sender, dashboard_url=settings.dashboard_url)
+    """Sends queued push notifications and refunds, and retries failed ones. Run every minute.
+
+    Refunds ride on this job so that no other scheduler job is needed.
+    """
+    counts = await delivery.deliver_pending(session, sender, dashboard_url=settings.dashboard_url)
+    return counts | await refunds.send_due(session, gateway)
 
 
 @router.post("/cleanup", dependencies=[Depends(require_scheduler)])

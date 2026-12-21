@@ -62,6 +62,8 @@ class OrderSummary(BaseModel):
     payment_status: PaymentStatus
     total_paise: int
     created_at: datetime
+    # Placed while the shop was closed: the shop starts on it at this time.
+    scheduled_for: datetime | None
 
 
 class OrderOut(OrderSummary):
@@ -96,8 +98,27 @@ class OrderEventOut(BaseModel):
     created_at: datetime
 
 
+class RefundOut(BaseModel):
+    """Giving an online payment back through Razorpay."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    # queued, sending: about to be sent. started: Razorpay accepted it.
+    # processed: done. failed: staff must try again or refund by hand.
+    # manual: staff refunded another way.
+    status: str
+    # cancelled: the order was cancelled. paid_twice: an extra payment.
+    reason: str
+    amount_paise: int
+    provider_refund_id: str | None
+    last_error: str | None
+    created_at: datetime
+    updated_at: datetime
+
+
 class StaffOrderOut(OrderOut):
     history: list[OrderEventOut]
+    refunds: list[RefundOut]
 
 
 class StatusChange(BaseModel):

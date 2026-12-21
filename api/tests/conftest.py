@@ -42,6 +42,7 @@ from app.main import create_app
 from app.modules.identity.deps import get_token_verifier
 from app.modules.identity.tokens import InvalidTokenError, TokenClaims
 from app.modules.media.storage import StorageError, get_media_storage
+from app.modules.payments import refunds
 from app.modules.payments.gateway import RazorpayGateway, get_payment_gateway
 
 API_ROOT = Path(__file__).parent.parent
@@ -89,7 +90,18 @@ class FakeRazorpay:
 
     def __init__(self) -> None:
         self.down = False
+        # Order requests, as sent.
         self.requests: list[dict[str, object]] = []
+        # Refund requests, as sent: {"payment_id", "body", "idempotency_key"}.
+        self.refund_requests: list[dict[str, object]] = []
+        # Refunds Razorpay holds, by id.
+        self.refunds: dict[str, dict[str, object]] = {}
+        # The status a new refund gets.
+        self.new_refund_status = "pending"
+        # Refuse refund requests with this description.
+        self.refuse_refunds: str | None = None
+        # Make the refund, then lose the answer (a crash or a dropped connection).
+        self.lose_next_refund_answer = False
         self.gateway = RazorpayGateway(
             key_id="rzp_test_key",
             key_secret=self.KEY_SECRET,
@@ -97,19 +109,64 @@ class FakeRazorpay:
             transport=httpx.MockTransport(self._handle),
         )
 
+    def refunds_of(self, payment_id: str) -> list[dict[str, object]]:
+        return [r for r in self.refunds.values() if r["payment_id"] == payment_id]
+
     def _handle(self, request: httpx.Request) -> httpx.Response:
         if self.down:
             return httpx.Response(503, json={"error": {"description": "down"}})
+        path = request.url.path.removeprefix("/v1")
+        parts = path.strip("/").split("/")
+        if request.method == "POST" and parts == ["orders"]:
+            body = json.loads(request.content)
+            self.requests.append(body)
+            return httpx.Response(
+                200,
+                json={
+                    "id": f"order_fake{len(self.requests)}",
+                    "amount": body["amount"],
+                    "currency": body["currency"],
+                },
+            )
+        if request.method == "POST" and len(parts) == 3 and parts[2] == "refund":
+            return self._refund(parts[1], request)
+        if request.method == "GET" and len(parts) == 3 and parts[2] == "refunds":
+            return httpx.Response(200, json={"count": 0, "items": self.refunds_of(parts[1])})
+        if request.method == "GET" and len(parts) == 2 and parts[0] == "refunds":
+            found = self.refunds.get(parts[1])
+            if found is None:
+                return httpx.Response(404, json={"error": {"description": "no such refund"}})
+            return httpx.Response(200, json=found)
+        return httpx.Response(404, json={"error": {"description": "not faked"}})
+
+    def _refund(self, payment_id: str, request: httpx.Request) -> httpx.Response:
         body = json.loads(request.content)
-        self.requests.append(body)
-        return httpx.Response(
-            200,
-            json={
-                "id": f"order_fake{len(self.requests)}",
-                "amount": body["amount"],
-                "currency": body["currency"],
-            },
+        key = request.headers.get("X-Refund-Idempotency")
+        self.refund_requests.append(
+            {"payment_id": payment_id, "body": body, "idempotency_key": key}
         )
+        if self.refuse_refunds:
+            return httpx.Response(400, json={"error": {"description": self.refuse_refunds}})
+        same_key = [r for r in self.refunds.values() if r["key"] == key and key]
+        if same_key:
+            return httpx.Response(200, json=same_key[0])
+        if any(r["status"] != "failed" for r in self.refunds_of(payment_id)):
+            # Like Razorpay: no more than was paid.
+            return httpx.Response(
+                400, json={"error": {"description": "The payment has been fully refunded"}}
+            )
+        refund: dict[str, object] = {
+            "id": f"rfnd_fake{len(self.refunds) + 1}",
+            "payment_id": payment_id,
+            "amount": body["amount"],
+            "status": self.new_refund_status,
+            "key": key,
+        }
+        self.refunds[str(refund["id"])] = refund
+        if self.lose_next_refund_answer:
+            self.lose_next_refund_answer = False
+            raise httpx.ReadTimeout("answer lost", request=request)
+        return httpx.Response(200, json=refund)
 
     def payment_signature(self, provider_order_id: str, provider_payment_id: str) -> str:
         message = f"{provider_order_id}|{provider_payment_id}".encode()
@@ -120,6 +177,10 @@ class FakeRazorpay:
         body = json.dumps(event).encode()
         signature = hmac.new(self.WEBHOOK_SECRET.encode(), body, hashlib.sha256).hexdigest()
         return body, {"X-Razorpay-Signature": signature, "Content-Type": "application/json"}
+
+
+async def _no_refund_kick() -> AsyncIterator[None]:
+    yield
 
 
 def as_user(subject: str) -> dict[str, str]:
@@ -238,5 +299,7 @@ async def api(
     app.dependency_overrides[get_token_verifier] = lambda: verifier
     app.dependency_overrides[get_media_storage] = lambda: media
     app.dependency_overrides[get_payment_gateway] = lambda: razorpay.gateway
+    # Tests send refunds themselves (refunds.send_due), on the test's own session.
+    app.dependency_overrides[refunds.refund_soon] = _no_refund_kick
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as c:
         yield c

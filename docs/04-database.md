@@ -51,6 +51,7 @@ erDiagram
   items ||--o{ order_items : "is in"
   orders ||--o{ order_events : history
   orders ||--o{ payments : "paid by"
+  orders ||--o{ refunds : "refunded by"
   users ||--o{ device_tokens : phones
 ```
 
@@ -61,7 +62,7 @@ erDiagram
 | `users` | One row per person who ever called the API | `auth_subject` = the Supabase user id (unique). Phone, email copied from the login token. No passwords here |
 | `memberships` | Who is staff, with which role | At most one row per user (`user_id` unique) |
 | `invitations` | Staff invites waiting to be accepted | Only the hash of the code is saved. Expires after 14 days |
-| `shop_settings` | Shop name, time zone (default `Asia/Kolkata`), open/closed, delivery, fees, pincodes, payment window | Exactly one row, `id = 1` |
+| `shop_settings` | Shop name, time zone (default `Asia/Kolkata`), opening hours, open/closed, delivery, fees, pincodes, payment window | Exactly one row, `id = 1` |
 
 ### Catalogue
 
@@ -86,11 +87,12 @@ Indexes on `items`: by name, by category, by barcode, and a
 | Table | What it holds | Key points |
 |---|---|---|
 | `addresses` | Customer saved addresses | Max 20 per user |
-| `orders` | Orders | Number unique. `(user, idempotency_key)` unique, so a repeated request cannot make two orders. `stock_reserved` says if stock is still held |
+| `orders` | Orders | Number unique. `(user, idempotency_key)` unique, so a repeated request cannot make two orders. `stock_reserved` says if stock is still held. `scheduled_for`: placed outside opening hours, the time the shop opens |
 | `order_items` | Lines of an order | Copy of name, unit, price, MRP at order time |
 | `order_events` | Every status change | From, to, who (customer / staff / system), when |
 | `order_counters` | Last order number (one row) | Locked while a number is taken, so numbers never repeat |
 | `payments` | Razorpay orders and payments | `provider_order_id` unique. `raw` keeps Razorpay's data for checking |
+| `refunds` | Automatic Razorpay refunds | `provider_payment_id` unique: one refund per Razorpay payment, so money is never sent back twice. `status`: queued, sending, started, processed, failed, manual |
 
 ### Notifications and diagnostics
 
@@ -132,6 +134,8 @@ A new table **must** call `protect_table(...)` in its migration. A test
 | `..._209e40e50bbb_api_role_and_row_security` | the `satmart_api` login and row-level security |
 | `..._4f0b695fefab_item_name_trigram_index` | fast item name search |
 | `..._75333a4c0408_single_shop` | one shop: moves the store's name, time zone and settings into `shop_settings`, drops every `tenant_id` / `store_id` and the `tenants`, `stores` and `store_settings` tables. Refuses to run if the database holds more than one store. Cannot be undone (restore a backup instead) |
+| `..._8c1d2e3f4a5b_opening_hours` | opening hours (`shop_settings.opens_at`, `closes_at`, default 10:00 to 22:00) and `orders.scheduled_for`. Only adds columns |
+| `..._9d2e3f4a5b6c_refunds` | `refunds`: automatic Razorpay refunds, one row per Razorpay payment. Only adds a table |
 
 How to make a change:
 

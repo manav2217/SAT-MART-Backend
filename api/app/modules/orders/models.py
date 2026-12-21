@@ -131,6 +131,8 @@ class Order(TimestampMixin, Base):
     request_hash: Mapped[str] = mapped_column(String(64))
     # Online orders only: pay before this, or the order is cancelled.
     payment_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # Placed while the shop was closed: when it opens and starts on the order.
+    scheduled_for: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     # True while the order's quantities are counted in `items.reserved`.
     stock_reserved: Mapped[bool] = mapped_column(server_default=false())
 

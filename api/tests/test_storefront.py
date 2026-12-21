@@ -29,12 +29,18 @@ async def test_a_new_shop_takes_orders_with_sensible_defaults(
     response = await api.get(shop.public)
 
     assert response.status_code == 200
-    assert response.json() == {
+    body = response.json()
+    # Whether it is open depends on the time of day; see test_opening_hours.
+    assert isinstance(body.pop("open_now"), bool)
+    body.pop("next_opening_at")
+    assert body == {
         "name": "SAT MART",
         "rules": {
             "phone": None,
             "address": None,
             "is_open": True,
+            "opens_at": "10:00:00",
+            "closes_at": "22:00:00",
             "delivery_enabled": True,
             "pickup_enabled": True,
             "cod_enabled": True,

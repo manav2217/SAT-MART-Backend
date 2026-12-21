@@ -17,7 +17,7 @@ Full list with request and answer shapes: Swagger at `/docs` on a local API.
 | 1 | Sign-in and profile | Everyone | `identity` |
 | 2 | The shop and staff roles | Staff | `shop` |
 | 3 | Staff invitations and team | Owner | `shop/members.py` |
-| 4 | Shop settings (name, open/closed, delivery, fees, payments) | Owner, manager | `shop` |
+| 4 | Shop settings (name, opening hours, open/closed, delivery, fees, payments) | Owner, manager | `shop` |
 | 5 | Catalogue: items, categories, banners | Customers read, staff edit | `catalogue` |
 | 6 | Image upload | Staff | `media` |
 | 7 | Catalogue sync from the billing software | Shop PC | `sync`, `catalogue/ingest.py` |
@@ -81,12 +81,28 @@ members.
 ## 4. Shop settings
 
 `GET/PATCH /admin/settings`. Fields: shop name, phone, address, shop open or
-closed, delivery on/off, pickup on/off, cash on/off, online payment on/off,
-delivery fee, free delivery above amount, minimum order, delivery pincodes,
-payment window (5 to 120 minutes, default 15).
+closed, opening hours, delivery on/off, pickup on/off, cash on/off, online
+payment on/off, delivery fee, free delivery above amount, minimum order,
+delivery pincodes, payment window (5 to 120 minutes, default 15).
 
 Customers read the public part with `GET /v1/shop`. The time zone
-(default `Asia/Kolkata`) decides what "today" means in the stats.
+(default `Asia/Kolkata`) decides what "today" means in the stats, and when the
+opening hours are.
+
+**Opening hours** (`opens_at`, `closes_at`, default 10:00 to 22:00): the same
+every day, in the shop's time zone. A closing time before the opening time
+means open past midnight (18:00 to 02:00). The two cannot be equal
+(`shop.hours_empty`).
+
+- Outside the hours the shop **still takes orders**. Each one records when the
+  shop next opens in `scheduled_for`; the dashboard shows it as "after hours,
+  start at …". Nothing else changes: stock is held and online payment is taken
+  as usual.
+- The **open switch** (`is_open`) is for holidays and closing early. Off: no
+  orders at all (`shop.closed`), whatever the hours say.
+- `GET /v1/shop` also says `open_now` (switched on and within the hours) and
+  `next_opening_at` (set while switched on but outside the hours). The app uses
+  them to tell customers their order will wait.
 
 ## 5. Catalogue
 
@@ -154,8 +170,9 @@ change old orders.
    pickup, cash or online, address, and an `Idempotency-Key` header.
 2. The app **never** sends prices. The API reads prices from the database and
    works out the totals (in paise, whole numbers; no rounding errors).
-3. The API checks: shop open, delivery/pickup allowed, pincode allowed,
-   minimum order, enough stock, payment method allowed.
+3. The API checks: shop switched on, delivery/pickup allowed, pincode allowed,
+   minimum order, enough stock, payment method allowed. Outside the opening
+   hours the order is still taken, with `scheduled_for` set (see 4).
 4. Stock is **held**: the quantity is added to `items.reserved`. What a
    customer can buy is `stock − reserved`. Items are locked in a fixed order,
    so two orders at the same time cannot oversell.
@@ -213,10 +230,45 @@ sequenceDiagram
   as an error.
 - If not paid within the payment window (default 15 min), the timer job
   cancels the order and frees the stock.
-- **Paid twice, or paid after the order was cancelled:** the API does not
-  refund by itself. It puts a notice in the dashboard. Staff refund in the
-  Razorpay dashboard, then press "Refund made" on the order
-  (`POST /v1/admin/orders/{id}/refunded`, owner and manager only).
+- **Refunds are automatic.** When a paid online order is cancelled, or money
+  arrives that is not needed (paid twice, or paid after the order was
+  cancelled), the API refunds that payment through Razorpay by itself. See
+  "Automatic refunds" below.
+
+### Automatic refunds
+
+Code: `api/app/modules/payments/refunds.py`. Each refund is a row in
+`refunds`, queued in the same transaction as the cancel (or the late payment).
+
+1. Right after the request, and then by the every-minute job
+   (`/internal/tasks/deliver-notifications`), the API asks Razorpay to refund
+   the **whole** payment. The order shows "Refund started"; the money reaches
+   the customer in about 5–7 working days.
+2. Razorpay's `refund.processed` webhook (or the API checking every 15
+   minutes) finishes it: the order becomes **Refunded**.
+3. If Razorpay refuses or cannot be reached, it is tried again after 1, 5, 15,
+   60 and 180 minutes. After 6 tries it is **failed**: staff get a notice and
+   the order shows why, with **Try refund again**
+   (`POST /v1/admin/orders/{id}/refund/retry`) and **Refund made** (for a refund
+   made by hand). Both are for owners and managers.
+
+**The same money is never refunded twice:**
+
+- one `refunds` row per Razorpay payment, ever (unique `provider_payment_id`);
+  cancelling again, or a repeated webhook, adds nothing;
+- always the whole payment, and Razorpay refuses to refund more than was paid;
+- before every request the API asks Razorpay for the payment's refunds and
+  takes over one that exists: a request that got through before a crash, or a
+  refund made by hand in Razorpay's dashboard. A payment refunded only in part
+  is left to a person (failed, with a notice);
+- each request carries an idempotency key (the row's id);
+- a sender claims the row before calling Razorpay, so two never work on it at
+  once;
+- "Refund made" stops an automatic refund that has not started, and is
+  refused while Razorpay is refunding.
+
+Cash orders are not refunded through Razorpay: staff give the cash back and
+press "Refund made".
 
 ## 11. Order handling by staff
 
@@ -224,7 +276,8 @@ sequenceDiagram
   `GET /v1/admin/orders/{id}` – open one.
 - Move status: `POST /v1/admin/orders/{id}/status` (rules from section 9).
 - `POST /v1/admin/orders/{id}/payment-received` – mark a cash order as paid.
-- `POST /v1/admin/orders/{id}/refunded` – mark a refund as done.
+- `POST /v1/admin/orders/{id}/refunded` – mark a refund as done by hand.
+- `POST /v1/admin/orders/{id}/refund/retry` – try a failed automatic refund again.
 
 ## 12. Delivery screen
 

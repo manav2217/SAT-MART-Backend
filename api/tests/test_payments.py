@@ -26,7 +26,12 @@ from app.modules.payments.gateway import (
     build_gateway,
     get_payment_gateway,
 )
-from app.modules.payments.models import Payment, PaymentRecordStatus
+from app.modules.payments.models import (
+    Payment,
+    PaymentRecordStatus,
+    Refund,
+    RefundReason,
+)
 from app.modules.payments.service import to_e164_india
 from tests.conftest import FakeRazorpay, FakeTokenVerifier, as_user
 from tests.helpers import Shop, add_item, make_shop
@@ -434,7 +439,11 @@ async def refund_notices(session: AsyncSession) -> list[str]:
     return [row.body or "" for row in rows]
 
 
-async def test_money_taken_twice_for_one_order_is_flagged_for_refund(
+async def refund_rows(session: AsyncSession) -> list[Refund]:
+    return list(await session.scalars(select(Refund).order_by(Refund.created_at)))
+
+
+async def test_money_taken_twice_for_one_order_is_refunded(
     api: AsyncClient, db_session: AsyncSession, razorpay: FakeRazorpay
 ) -> None:
     checkout = await Checkout.make(api, db_session)
@@ -453,15 +462,21 @@ async def test_money_taken_twice_for_one_order_is_flagged_for_refund(
     assert (order.status, order.payment_status) == (S.CONFIRMED, PaymentStatus.PAID)
     (payment,) = await payments(db_session)
     assert payment.provider_payment_id == "pay_2"
-    (notice,) = await refund_notices(db_session)
-    assert "payment pay_1" in notice
+    # The extra money goes back by itself, once; nobody has to be told.
+    (refund,) = await refund_rows(db_session)
+    assert (refund.provider_payment_id, refund.reason, refund.amount_paise) == (
+        "pay_1",
+        RefundReason.PAID_TWICE,
+        payment.amount_paise,
+    )
+    assert await refund_notices(db_session) == []
 
 
-async def test_a_second_payment_record_paid_for_a_paid_order_is_flagged_for_refund(
+async def test_a_second_payment_record_paid_for_a_paid_order_is_refunded(
     api: AsyncClient, db_session: AsyncSession, razorpay: FakeRazorpay
 ) -> None:
     """Two provider orders for one order (an earlier one marked failed) both
-    paid: the order stays as it is and staff are told."""
+    paid: the order stays as it is and the extra payment is refunded."""
     checkout = await Checkout.make(api, db_session)
     first_attempt = await opened(api, checkout.id)
     await db_session.execute(update(Payment).values(status=PaymentRecordStatus.FAILED))
@@ -477,8 +492,9 @@ async def test_a_second_payment_record_paid_for_a_paid_order_is_flagged_for_refu
         PaymentRecordStatus.PAID,
         PaymentRecordStatus.PAID,
     ]
-    (notice,) = await refund_notices(db_session)
-    assert "payment pay_1" in notice
+    (refund,) = await refund_rows(db_session)
+    assert (refund.provider_payment_id, refund.reason) == ("pay_1", RefundReason.PAID_TWICE)
+    assert await refund_notices(db_session) == []
 
 
 # --- the Razorpay client ----------------------------------------------------

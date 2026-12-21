@@ -72,8 +72,11 @@ async def _jobs(session: AsyncSession, event: OutboxEvent) -> list[Job]:
 
     if event.kind == hooks.REFUND_NEEDED:
         paid_twice = payload.get("paid_twice")
+        auto_failed = payload.get("auto_failed")
         message = messages.refund_needed(
-            order, paid_twice=paid_twice if isinstance(paid_twice, str) else None
+            order,
+            paid_twice=paid_twice if isinstance(paid_twice, str) else None,
+            auto_failed=auto_failed if isinstance(auto_failed, str) else None,
         )
         return [(admins, message, True)]
     if event.kind != hooks.ORDER_STATUS_CHANGED:

@@ -1,6 +1,8 @@
 """The shop's name and ordering rules, with defaults until they are set."""
 
 from dataclasses import dataclass, field
+from datetime import datetime, time, timedelta
+from zoneinfo import ZoneInfo
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -14,6 +16,10 @@ class ShopRules:
     phone: str | None = None
     address: str | None = None
     is_open: bool = True
+    # Opening hours, the same every day, in the shop's time zone. Closing
+    # before opening means the shop is open past midnight.
+    opens_at: time = time(10)
+    closes_at: time = time(22)
     delivery_enabled: bool = True
     pickup_enabled: bool = True
     cod_enabled: bool = True
@@ -32,6 +38,31 @@ class ShopRules:
 
     def delivers_to(self, pincode: str) -> bool:
         return not self.delivery_pincodes or pincode in self.delivery_pincodes
+
+    def within_hours(self, now: datetime) -> bool:
+        """Whether `now` is inside the opening hours (the open switch aside)."""
+        local = now.astimezone(ZoneInfo(self.timezone)).time()
+        if self.opens_at < self.closes_at:
+            return self.opens_at <= local < self.closes_at
+        return local >= self.opens_at or local < self.closes_at
+
+    def open_now(self, now: datetime) -> bool:
+        return self.is_open and self.within_hours(now)
+
+    def next_opening(self, now: datetime) -> datetime | None:
+        """When the shop next opens, if it is outside its hours at `now`.
+
+        None while it is within its hours, and while it is switched off: then
+        nobody knows when it reopens.
+        """
+        if not self.is_open or self.within_hours(now):
+            return None
+        zone = ZoneInfo(self.timezone)
+        local = now.astimezone(zone)
+        opening = datetime.combine(local.date(), self.opens_at, tzinfo=zone)
+        if opening <= local:
+            opening = datetime.combine(local.date() + timedelta(days=1), self.opens_at, tzinfo=zone)
+        return opening
 
 
 FIELDS = tuple(ShopRules.__dataclass_fields__)
