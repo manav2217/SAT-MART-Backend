@@ -187,8 +187,8 @@ async def test_who_may_do_what_with_orders(api: AsyncClient, db_session: AsyncSe
     url = f"{shop.admin}/orders"
 
     assert (await api.get(url)).status_code == 401
-    # A customer is not staff anywhere: the admin side of the shop is closed to them.
-    assert (await api.get(url, headers=as_user("asha"))).status_code == 404
+    # A customer is not staff: the admin side of the shop is closed to them.
+    assert (await api.get(url, headers=as_user("asha"))).status_code == 403
     rider = who(RIDER)
     assert (await api.get(url, headers=rider)).status_code == 403
     assert (await api.get(f"{url}/{order['id']}", headers=rider)).status_code == 403

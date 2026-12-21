@@ -626,7 +626,7 @@ async def test_the_staff_catalogue_needs_a_login(
     shop = await make_shop(db_session, "sat-mart")
 
     assert (await api.get(f"{shop.admin}/items")).status_code == 401
-    assert (await api.get(f"{shop.admin}/items", headers=as_user("customer"))).status_code == 404
+    assert (await api.get(f"{shop.admin}/items", headers=as_user("customer"))).status_code == 403
     assert (
         await api.post(f"{shop.admin}/items", json={"name": "X", "price_paise": 1})
     ).status_code == 401
