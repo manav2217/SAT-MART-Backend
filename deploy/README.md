@@ -397,9 +397,10 @@ every 15 minutes. The events just make it immediate.)
 
 Supabase is now only the sign-in provider. In its dashboard:
 
-- **Authentication > Sign In / Providers > Phone:** turn on, with an SMS
-  provider (for example Twilio or MSG91). Customers, staff and owners all sign
-  in with their mobile number and an SMS code.
+- **Authentication > Sign In / Providers > Phone:** turn on. Customers, staff
+  and owners all sign in with their mobile number and an SMS code. The codes
+  are sent by MSG91 through our own hook (next section), not by a provider
+  set up in Supabase.
 - **Authentication > Sign In / Providers > Email:** turn off. Nobody signs in
   by email.
 - **Authentication > URL Configuration:** set the Site URL to the dashboard
@@ -410,6 +411,45 @@ Supabase is now only the sign-in provider. In its dashboard:
 - **Database:** use a project with nothing else in it. All of SAT MART's data
   is in the `app` schema; a table someone adds to `public` could be read with
   the anon key built into the apps, depending on its row-level security.
+
+### 9a. Sign-in codes by SMS (MSG91)
+
+Supabase makes and checks each code, then calls the API's "Send SMS" hook
+(`/v1/webhooks/supabase/send-sms`, code in `api/app/modules/sms/`), which sends
+it through MSG91. Supabase signs every call; the API refuses anything else.
+
+1. **MSG91:** make an account and add credit. India's DLT rules apply: register
+   the business, a 6-letter sender ID (e.g. `SATMRT`) and an OTP template such
+   as `Your SAT MART code is ##OTP##. Do not share it.` on a DLT portal; MSG91's
+   onboarding guides you. Approval takes days. Then add the approved template
+   in MSG91 > OTP and note its **template ID**, and copy the **authkey**
+   (MSG91 > Authkey).
+2. **Supabase > Authentication > Auth Hooks > Send SMS hook:** type HTTPS, URL
+   `$API_URL/v1/webhooks/supabase/send-sms`, and generate a secret
+   (`v1,whsec_...`). Keep the page open; enable the hook after step 4.
+3. **Secrets** (typed at the hidden prompt, as in step 3):
+
+   ```bash
+   add_secret satmart-msg91-auth-key          # MSG91 authkey
+   add_secret satmart-send-sms-hook-secret    # the v1,whsec_... from Supabase
+   ```
+
+4. **Give them to the API**, with the template ID (not a secret):
+
+   ```bash
+   gcloud run services update satmart-api --region="$REGION" \
+     --update-env-vars=MSG91_OTP_TEMPLATE_ID=<template id> \
+     --update-secrets=MSG91_AUTH_KEY=satmart-msg91-auth-key:latest,SEND_SMS_HOOK_SECRET=satmart-send-sms-hook-secret:latest
+   ```
+
+   Add the same three to `ENV_VARS` and `SECRETS` (step 4) so a rebuild of
+   the service keeps them.
+5. Enable the hook in Supabase, then sign in once with your own number. If no
+   SMS comes: Cloud Run logs for `send-sms` (a bad signature means the secret
+   differs; an MSG91 error names the reason; numbers are logged as
+   `+91******3210`, codes never).
+
+Until all three are set, the hook address answers 404 and no code is sent.
 
 ### 10. Rate limiting in front of the API
 

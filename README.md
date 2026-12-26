@@ -9,7 +9,20 @@ is switched off in production).
 
 ## Run locally
 
-Needs Docker.
+Needs Docker, and a **test** Supabase project with phone sign-in (not the
+production one). Sign-in works locally exactly as in production: mobile number
+and SMS code. Supabase's test phone numbers (Authentication > Providers >
+Phone) give a fixed code with no SMS sent.
+
+Create a file named `.env` in this folder (it is never committed) with your
+test project's address, from Supabase > Project Settings > API:
+
+```
+AUTH_JWKS_URL=https://<project-ref>.supabase.co/auth/v1/.well-known/jwks.json
+AUTH_ISSUER=https://<project-ref>.supabase.co/auth/v1
+```
+
+Both are public values. Then:
 
 ```bash
 docker compose up --build
@@ -18,11 +31,16 @@ docker compose up --build
 API on http://localhost:8000, database on `localhost:5433` (user, password and
 database all `satmart`). Migrations run on start.
 
-Name the shop and make `owner-1` its owner (safe to run again):
+Sign in to the dashboard once with your number, copy your user id from
+Supabase > Authentication > Users, and make yourself the owner (safe to run
+again):
 
 ```bash
-docker compose exec api python -m app.cli setup-shop --name "SAT MART" --owner-subject owner-1
+docker compose exec api python -m app.cli setup-shop --name "SAT MART" --owner-subject <your-user-id>
 ```
+
+`docker-compose.test.yml` is only for the dashboard's automated browser tests,
+which cannot receive SMS codes.
 
 ## Develop
 
@@ -70,7 +88,7 @@ Environment variables. For running outside Docker, put them in `api/.env`
 | `LOG_LEVEL` | | `INFO` | |
 | `APP_VERSION` | | `dev` | Set by the deploy |
 | `DB_POOL_SIZE`, `DB_MAX_OVERFLOW` | | `5`, `10` | Database connections per instance |
-| `AUTH_JWKS_URL` or `AUTH_JWT_SECRET` | one | | How login tokens are checked |
+| `AUTH_JWKS_URL` or `AUTH_JWT_SECRET` | one | | How login tokens are checked. Use `AUTH_JWKS_URL` (locally too); `AUTH_JWT_SECRET` is only for old Supabase projects and the browser tests |
 | `AUTH_ISSUER` | production | | Expected token issuer |
 | `AUTH_AUDIENCE` | | `authenticated` | Expected token audience |
 | `MEDIA_BACKEND` | production | `local` | `local` (folder served at `/media`, dev only) or `supabase` |
@@ -80,6 +98,9 @@ Environment variables. For running outside Docker, put them in `api/.env`
 | `SUPABASE_URL`, `SUPABASE_SERVICE_KEY` | for `supabase` | | Used only to upload images. Secret |
 | `RAZORPAY_KEY_ID`, `RAZORPAY_KEY_SECRET` | online payments | | Without them the shop takes cash only. Secret |
 | `RAZORPAY_WEBHOOK_SECRET` | online payments | | Checks Razorpay's webhook calls. Secret |
+| `SEND_SMS_HOOK_SECRET` | SMS sign-in | | Checks Supabase's "Send SMS" hook calls (`v1,whsec_...`). Secret |
+| `MSG91_AUTH_KEY` | SMS sign-in | | MSG91 authkey, for sending sign-in codes. Secret |
+| `MSG91_OTP_TEMPLATE_ID` | SMS sign-in | | MSG91 OTP template (DLT-approved) the codes are sent with |
 | `FCM_SERVICE_ACCOUNT` | push | | Firebase service account JSON. Secret |
 | `DASHBOARD_URL` | | | Used in notification and invite links |
 | `CORS_ORIGINS` | dashboard | | Dashboard addresses, comma-separated. `*` is refused |

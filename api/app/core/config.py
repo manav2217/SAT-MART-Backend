@@ -47,6 +47,13 @@ class Settings(BaseSettings):
     supabase_url: str | None = None
     supabase_service_key: SecretStr | None = None
 
+    # Sign-in codes by SMS (app/modules/sms): Supabase calls our "Send SMS" hook
+    # with this secret ("v1,whsec_..."), and we send through MSG91 with this
+    # auth key and DLT-registered OTP template. Unset: the hook does not exist.
+    send_sms_hook_secret: SecretStr | None = None
+    msg91_auth_key: SecretStr | None = None
+    msg91_otp_template_id: str | None = None
+
     # Online payments (Razorpay). Leave unset and the shop can only take cash.
     razorpay_key_id: str | None = None
     razorpay_key_secret: SecretStr | None = None

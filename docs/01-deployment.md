@@ -7,6 +7,7 @@
 | **Google Cloud** (project `sat-mart`, number `92159823489`, region `asia-south1` Mumbai) | The API, the migration job, the admin command job, the timers, the secrets, the Docker images, the logs | see table below |
 | **Supabase** (project ref `nufwjovcrhhmzdcexvab`) | PostgreSQL database, user sign-in (Auth), image storage | schema `app`, bucket `images` |
 | **Razorpay** | Online payments (UPI, card, ...) | webhook to `/v1/webhooks/razorpay` |
+| **MSG91** | Sends sign-in codes by SMS | Supabase's Send SMS hook calls `/v1/webhooks/supabase/send-sms`, which calls MSG91 |
 | **Firebase** (same Google project `sat-mart`) | Push notifications to the customer app | uses the `satmart-fcm-service-account` secret |
 | **GitHub** (`manav2217/SAT-MART-Backend`, public) | The code, the tests (CI), the automatic deploy | workflows `CI` and `Deploy` |
 | **Cloudflare Pages** | The staff dashboard (web repo, not the backend) | planned: `satmart-dashboard.pages.dev` |

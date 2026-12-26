@@ -71,6 +71,10 @@ Everyone uses their mobile number; there is no email sign-in.
 | Staff and delivery | Dashboard | Number + SMS code |
 | Owners and managers | Dashboard | Number + SMS code, or number + a password they set from the menu ("Set password") |
 
+SMS codes are made and checked by Supabase and sent by MSG91 through the
+API's "Send SMS" hook (`sms/hook.py`), which accepts only calls signed with
+`SEND_SMS_HOOK_SECRET` and at most 5 minutes old.
+
 A first SMS-code sign-in makes the login. **Forgot password** on the dashboard
 signs in with an SMS code and then asks for a new password. A password adds
 convenience, not a second factor: whoever receives the number's SMS codes can
@@ -113,7 +117,8 @@ is used only for the error-report limit, and stored only as a fingerprint.
 
 ## Supabase settings that matter for security
 
-- Phone provider **on**, with an SMS provider (go-live part 2). Email
+- Phone provider **on**, codes sent by MSG91 through the Send SMS hook
+  (deploy README step 9a). Email
   provider **off**: nobody signs in by email.
 - Site URL and redirect URLs: only the dashboard and the app's deep link
   (waits for the dashboard address, go-live part 5).

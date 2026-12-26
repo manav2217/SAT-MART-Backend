@@ -21,11 +21,15 @@ services:
 
   api:
     build: ./api
+    # Sign-in: AUTH_JWKS_URL and AUTH_ISSUER of your test Supabase project, in
+    # a file named .env next to this one (see README, "Run locally").
+    # Without them the API refuses to start.
+    env_file:
+      - path: .env
+        required: false
     environment:
       ENVIRONMENT: local
       DATABASE_URL: postgresql+asyncpg://satmart:satmart@db:5432/satmart
-      # Local only: tokens for manual testing are signed with this secret.
-      AUTH_JWT_SECRET: local-development-secret-not-used-anywhere-else
       # Uploaded images are kept inside the container and served at /media.
       MEDIA_BACKEND: local
       MEDIA_LOCAL_DIR: /tmp/media

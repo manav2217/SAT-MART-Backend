@@ -1,0 +1,8 @@
+# Only for the dashboard's automated browser tests (its CI): they cannot receive
+# SMS codes, so the API also accepts tokens signed with this public test secret.
+#   docker compose -f docker-compose.yml -f docker-compose.test.yml up -d --build
+# Never use this file for manual testing; production refuses the secret.
+services:
+  api:
+    environment:
+      AUTH_JWT_SECRET: local-development-secret-not-used-anywhere-else

@@ -32,6 +32,7 @@ from app.modules.orders.router import router as orders_router
 from app.modules.payments.router import router as payments_router
 from app.modules.shop.members import router as members_router
 from app.modules.shop.router import router as shop_router
+from app.modules.sms.hook import router as sms_hook_router
 from app.modules.stats.router import router as stats_router
 from app.modules.sync.router import router as sync_router
 from app.modules.tasks.router import router as tasks_router
@@ -91,6 +92,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     v1.include_router(addresses_router)
     v1.include_router(orders_router)
     v1.include_router(payments_router)
+    v1.include_router(sms_hook_router)
     v1.include_router(staff_orders_router)
     v1.include_router(members_router)
     v1.include_router(stats_router)

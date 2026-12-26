@@ -22,9 +22,12 @@ page only makes sure nothing is skipped. Tick the boxes in your own copy.
 
 In the Supabase dashboard ([README step 9](README.md#9-supabase-sign-in-before-anyone-uses-the-system)):
 
-- [ ] Authentication > Sign In / Providers: **Phone** on with an SMS provider
-      (everyone signs in by mobile number: customers, staff, owners).
-      **Email** off.
+- [ ] Authentication > Sign In / Providers: **Phone** on (everyone signs in by
+      mobile number: customers, staff, owners). **Email** off.
+- [ ] SMS codes through MSG91 ([README step 9a](README.md#9a-sign-in-codes-by-sms-msg91)):
+      DLT registration and OTP template approved; `MSG91_AUTH_KEY`,
+      `MSG91_OTP_TEMPLATE_ID` and `SEND_SMS_HOOK_SECRET` set on the API; the
+      Send SMS hook enabled in Supabase; a code received on a real phone.
 - [ ] Authentication > Sessions (or Settings): **refresh token rotation** and
       **reuse detection** on. A stolen refresh token then stops working once
       the real user's app refreshes.
