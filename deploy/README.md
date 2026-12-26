@@ -397,9 +397,11 @@ every 15 minutes. The events just make it immediate.)
 
 Supabase is now only the sign-in provider. In its dashboard:
 
-- **Authentication > Sign In / Providers > Email:** turn on *Confirm email*.
-  Staff invitations also need the one-time code from the invite link, but an
-  unconfirmed address should never be able to sign in at all.
+- **Authentication > Sign In / Providers > Phone:** turn on, with an SMS
+  provider (for example Twilio or MSG91). Customers, staff and owners all sign
+  in with their mobile number and an SMS code.
+- **Authentication > Sign In / Providers > Email:** turn off. Nobody signs in
+  by email.
 - **Authentication > URL Configuration:** set the Site URL to the dashboard
   address and list only the dashboard (and the app's deep link) as redirect URLs.
 - **Project Settings > API Keys:** the API uses the secret key

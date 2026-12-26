@@ -5,7 +5,7 @@ Four kinds of callers. Each proves itself in a different way.
 | Caller | How it proves who it is | Checked in |
 |---|---|---|
 | Customer (mobile app) | Supabase login token (phone + OTP) | `identity/tokens.py`, `identity/deps.py` |
-| Staff (web dashboard) | Supabase login token (email + password) | same, plus role check in `shop/context.py` |
+| Staff (web dashboard) | Supabase login token (phone + SMS code; owners and managers may also set a password) | same, plus role check in `shop/context.py` |
 | Shop PC (sync agent) | Agent key | `sync/deps.py`, `sync/keys.py` |
 | Cloud Scheduler | Google ID token | `tasks/auth.py` |
 
@@ -18,7 +18,7 @@ sequenceDiagram
   participant User as App / Dashboard
   participant Auth as Supabase Auth
   participant API
-  User->>Auth: sign in (phone+OTP or email+password)
+  User->>Auth: sign in (phone + SMS code, or phone + password)
   Auth-->>User: access token (JWT)
   User->>API: request with header Authorization: Bearer <token>
   API->>Auth: get public keys (JWKS), cached
@@ -56,9 +56,26 @@ No membership, or the wrong role → `403` with code `auth.forbidden`.
 The role table is on [page 3](03-features.md#2-the-shop-and-staff-roles).
 Code: `shop/permissions.py` (rules) and `shop/context.py` (the check).
 
-How staff get a role: the owner invites their email, they sign in with that
-email, and accept with the one-time code. Supabase must have **Confirm
-email** on, so nobody can sign up with someone else's email and accept their invite.
+How staff get a role: the owner invites their mobile number, they sign in with
+that number, and accept with the one-time code. Supabase only puts a number in
+the token once it is confirmed by an SMS code, so nobody can accept an
+invitation made to someone else's number (and they would need the code too).
+
+### How people sign in
+
+Everyone uses their mobile number; there is no email sign-in.
+
+| Who | Where | How |
+|---|---|---|
+| Customers | Mobile app | Number + SMS code |
+| Staff and delivery | Dashboard | Number + SMS code |
+| Owners and managers | Dashboard | Number + SMS code, or number + a password they set from the menu ("Set password") |
+
+A first SMS-code sign-in makes the login. **Forgot password** on the dashboard
+signs in with an SMS code and then asks for a new password. A password adds
+convenience, not a second factor: whoever receives the number's SMS codes can
+sign in. A code at *every* sign-in, enforced by the API, would need Supabase's
+paid phone MFA add-on.
 
 ## Shop PC: agent keys
 
@@ -96,10 +113,10 @@ is used only for the error-report limit, and stored only as a fingerprint.
 
 ## Supabase settings that matter for security
 
-- Confirm email: **on**.
+- Phone provider **on**, with an SMS provider (go-live part 2). Email
+  provider **off**: nobody signs in by email.
 - Site URL and redirect URLs: only the dashboard and the app's deep link
   (waits for the dashboard address, go-live part 5).
-- Phone sign-in needs an SMS provider (go-live part 2 list).
 - The Supabase **secret key** lives only in Google Secret Manager. Never in an
   app, the web build or the shop PC.
 - Supabase's Data API is **off**, and all tables are in `app` with row-level

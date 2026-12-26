@@ -85,21 +85,23 @@ class Membership(TimestampMixin, Base):
 
 
 class Invitation(TimestampMixin, Base):
-    """An offer of a staff role, made to an email address.
+    """An offer of a staff role, made to a mobile number.
 
-    The person signs in with the identity provider under that address and
-    accepts with the invitation's code, which the inviter passes on to them.
-    The code means a stranger who registers the address first (if the identity
-    provider ever lets an unconfirmed address sign in) still cannot accept.
-    The API never creates logins or handles passwords.
+    The person signs in with the identity provider under that number (confirmed
+    by an SMS code) and accepts with the invitation's code, which the inviter
+    passes on to them. The code means a stranger who somehow signs in with the
+    number first still cannot accept. The API never creates logins or handles
+    passwords.
     """
 
     __tablename__ = "invitations"
-    __table_args__ = (Index("ix_invitations_email", "email"),)
+    __table_args__ = (Index("ix_invitations_phone", "phone"),)
 
     id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid7)
-    # Always stored in lower case.
-    email: Mapped[str] = mapped_column(String(320))
+    # Always +91 and ten digits (app.core.phone). Empty only on invitations
+    # made to an email address before staff signed in by phone; none of those
+    # is still open.
+    phone: Mapped[str | None] = mapped_column(String(13))
     role: Mapped[Role] = mapped_column(
         Enum(
             Role,

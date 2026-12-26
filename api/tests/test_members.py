@@ -1,4 +1,4 @@
-"""Changing roles, removing staff, and inviting new people by email."""
+"""Changing roles, removing staff, and inviting new people by mobile number."""
 
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -74,7 +74,7 @@ async def test_only_the_owner_manages_staff(api: AsyncClient, db_session: AsyncS
         assert (await api.delete(url, headers=me)).status_code == 403
         assert (await api.get(f"{shop.admin}/invitations", headers=me)).status_code == 403
         invited = await api.post(
-            f"{shop.admin}/invitations", json={"email": "x@y.in", "role": "owner"}, headers=me
+            f"{shop.admin}/invitations", json={"phone": "9876500000", "role": "owner"}, headers=me
         )
         assert invited.status_code == 403
     assert (await api.patch(url, json={"role": "owner"})).status_code == 401
@@ -162,26 +162,27 @@ async def test_an_unknown_person_cannot_be_changed(
 # --- invitations ------------------------------------------------------------
 
 
-async def invite(api: AsyncClient, shop: Shop, email: str, role: str = "staff") -> Any:
+async def invite(api: AsyncClient, shop: Shop, phone: str, role: str = "staff") -> Any:
     return await api.post(
         f"{shop.admin}/invitations",
-        json={"email": email, "role": role},
+        json={"phone": phone, "role": role},
         headers=as_user(shop.owner),
     )
 
 
-async def test_someone_invited_by_email_joins_with_the_offered_role(
+async def test_someone_invited_by_phone_joins_with_the_offered_role(
     api: AsyncClient, db_session: AsyncSession, verifier: FakeTokenVerifier
 ) -> None:
     shop = await staffed_shop(db_session)
-    verifier.emails["kiran"] = "Kiran@Example.in"
+    # Supabase puts the number in tokens without the "+".
+    verifier.phones["kiran"] = "919876543210"
     kiran = as_user("kiran")
 
-    created = await invite(api, shop, "  KIRAN@example.in ", "delivery")
+    created = await invite(api, shop, " 098765-43210 ", "delivery")
 
     assert created.status_code == 201
     invitation = created.json()
-    assert (invitation["email"], invitation["role"]) == ("kiran@example.in", "delivery")
+    assert (invitation["phone"], invitation["role"]) == ("+919876543210", "delivery")
     expires = datetime.fromisoformat(invitation["expires_at"])
     assert timedelta(days=13) < expires - datetime.now(UTC) < timedelta(days=15)
     listed = (await api.get(f"{shop.admin}/invitations", headers=as_user(shop.owner))).json()
@@ -216,19 +217,21 @@ async def test_someone_invited_by_email_joins_with_the_offered_role(
         headers=kiran,
     )
     assert (again.status_code, again.json()["code"]) == (404, "invitation.not_found")
-    assert (await invite(api, shop, "kiran@example.in")).json()["code"] == "member.exists"
+    assert (await invite(api, shop, "9876543210")).json()["code"] == "member.exists"
 
 
-async def test_an_invitation_is_only_for_the_address_it_names(
+async def test_an_invitation_is_only_for_the_number_it_names(
     api: AsyncClient, db_session: AsyncSession, verifier: FakeTokenVerifier
 ) -> None:
     shop = await staffed_shop(db_session)
-    verifier.emails["mallory"] = "mallory@example.in"
-    invitation = (await invite(api, shop, "kiran@example.in", "owner")).json()
+    verifier.phones["mallory"] = "919123456780"
+    # A login with an email address and no number.
+    verifier.emails["email-only-user"] = "kiran@example.in"
+    invitation = (await invite(api, shop, "9876543210", "owner")).json()
     accept = f"/v1/me/invitations/{invitation['id']}/accept"
 
-    # Another address, no address at all, and no login.
-    for subject in ("mallory", "phone-only-user"):
+    # Another number, no number at all, and no login.
+    for subject in ("mallory", "email-only-user"):
         me = as_user(subject)
         assert (await api.get("/v1/me/invitations", headers=me)).json() == []
         assert (
@@ -246,9 +249,9 @@ async def test_an_invitation_that_expired_or_was_cancelled_is_worthless(
     api: AsyncClient, db_session: AsyncSession, verifier: FakeTokenVerifier
 ) -> None:
     shop = await staffed_shop(db_session)
-    verifier.emails["kiran"] = "kiran@example.in"
+    verifier.phones["kiran"] = "919876543210"
     kiran = as_user("kiran")
-    expired = (await invite(api, shop, "kiran@example.in")).json()
+    expired = (await invite(api, shop, "9876543210")).json()
     row = await db_session.get(Invitation, UUID(expired["id"]))
     assert row is not None
     row.expires_at = datetime.now(UTC) - timedelta(minutes=1)
@@ -264,7 +267,7 @@ async def test_an_invitation_that_expired_or_was_cancelled_is_worthless(
     ).status_code == 404
     assert (await api.get(f"{shop.admin}/invitations", headers=as_user(shop.owner))).json() == []
 
-    cancelled = (await invite(api, shop, "kiran@example.in")).json()
+    cancelled = (await invite(api, shop, "9876543210")).json()
     url = f"{shop.admin}/invitations/{cancelled['id']}"
     # Only someone who manages staff can cancel it.
     stranger = await api.delete(url, headers=as_user("sita-sat-mart"))
@@ -285,15 +288,15 @@ async def test_an_invitation_that_expired_or_was_cancelled_is_worthless(
     assert len(list(await db_session.scalars(select(Membership)))) == 3
 
 
-async def test_inviting_the_same_address_again_replaces_the_earlier_offer(
+async def test_inviting_the_same_number_again_replaces_the_earlier_offer(
     api: AsyncClient, db_session: AsyncSession, verifier: FakeTokenVerifier
 ) -> None:
     shop = await staffed_shop(db_session)
-    verifier.emails["kiran"] = "kiran@example.in"
+    verifier.phones["kiran"] = "919876543210"
     kiran = as_user("kiran")
-    first = (await invite(api, shop, "kiran@example.in", "owner")).json()
+    first = (await invite(api, shop, "9876543210", "owner")).json()
 
-    second = (await invite(api, shop, "Kiran@Example.in", "staff")).json()
+    second = (await invite(api, shop, "+91 98765 43210", "staff")).json()
 
     mine = (await api.get("/v1/me/invitations", headers=kiran)).json()
     assert [(row["id"], row["role"]) for row in mine] == [(second["id"], "staff")]
@@ -312,38 +315,39 @@ async def test_invitations_are_checked(
     api: AsyncClient, db_session: AsyncSession, verifier: FakeTokenVerifier
 ) -> None:
     shop = await staffed_shop(db_session)
-    verifier.emails["sita-sat-mart"] = "Sita@Example.in"
+    verifier.phones["sita-sat-mart"] = "919811111111"
     await api.get("/v1/me", headers=as_user("sita-sat-mart"))
 
-    for bad in ("not-an-email", "a@b", "a b@c.in", ""):
+    # Not a number, a landline, too short, an email address, nothing.
+    for bad in ("not-a-number", "0792345678", "98765", "sita@example.in", ""):
         assert (await invite(api, shop, bad)).status_code == 422, bad
-    assert (await invite(api, shop, "x@y.in", "king")).status_code == 422
-    already = await invite(api, shop, "sita@example.in")
+    assert (await invite(api, shop, "9876500000", "king")).status_code == 422
+    already = await invite(api, shop, "+91 98111 11111")
     assert (already.status_code, already.json()["code"]) == (409, "member.exists")
 
     for n in range(members.MAX_PENDING_INVITATIONS):
         db_session.add(
             Invitation(
-                email=f"person{n}@example.in",
+                phone=f"+9190000000{n:02d}",
                 role=Role.STAFF,
                 invited_by=await user_id(db_session, shop.owner),
                 expires_at=datetime.now(UTC) + timedelta(days=1),
             )
         )
     await db_session.flush()
-    full = await invite(api, shop, "one-more@example.in")
+    full = await invite(api, shop, "9999999999")
     assert (full.status_code, full.json()["code"]) == (409, "invitation.too_many")
     # Re-inviting someone already on the list is still possible.
-    assert (await invite(api, shop, "person3@example.in", "manager")).status_code == 201
+    assert (await invite(api, shop, "9000000003", "manager")).status_code == 201
 
 
 async def test_accepting_does_not_change_the_role_of_someone_who_already_works_there(
     api: AsyncClient, db_session: AsyncSession, verifier: FakeTokenVerifier
 ) -> None:
     shop = await staffed_shop(db_session)
-    invitation = (await invite(api, shop, "boss@example.in", "staff")).json()
-    # The owner turns out to use that address.
-    verifier.emails[shop.owner] = "boss@example.in"
+    invitation = (await invite(api, shop, "9000000001", "staff")).json()
+    # The owner turns out to use that number.
+    verifier.phones[shop.owner] = "919000000001"
 
     accepted = await api.post(
         f"/v1/me/invitations/{invitation['id']}/accept",
@@ -378,11 +382,11 @@ async def test_a_user_sets_their_own_name(api: AsyncClient, db_session: AsyncSes
 async def test_accepting_needs_the_invitation_code(
     api: AsyncClient, db_session: AsyncSession, verifier: FakeTokenVerifier
 ) -> None:
-    """Someone who registered the invited address first, without the code the
+    """Someone who signed in with the invited number first, without the code the
     owner passed on to the real person, cannot take the role."""
     shop = await staffed_shop(db_session)
-    verifier.emails["impostor"] = "kiran@example.in"
-    invitation = (await invite(api, shop, "kiran@example.in", "owner")).json()
+    verifier.phones["impostor"] = "919876543210"
+    invitation = (await invite(api, shop, "9876543210", "owner")).json()
     accept = f"/v1/me/invitations/{invitation['id']}/accept"
     impostor = as_user("impostor")
 
@@ -402,8 +406,8 @@ async def test_the_invitation_gives_a_link_when_the_dashboard_address_is_known(
     api: AsyncClient, db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     shop = await staffed_shop(db_session)
-    assert (await invite(api, shop, "a@example.in")).json()["accept_url"] is None
+    assert (await invite(api, shop, "9000000011")).json()["accept_url"] is None
 
     monkeypatch.setattr(get_settings(), "dashboard_url", "https://dash.example.in/")
-    created = (await invite(api, shop, "b@example.in")).json()
+    created = (await invite(api, shop, "9000000012")).json()
     assert created["accept_url"] == f"https://dash.example.in/?invite={created['code']}"

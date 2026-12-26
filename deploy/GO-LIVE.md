@@ -22,13 +22,19 @@ page only makes sure nothing is skipped. Tick the boxes in your own copy.
 
 In the Supabase dashboard ([README step 9](README.md#9-supabase-sign-in-before-anyone-uses-the-system)):
 
-- [ ] Authentication > Email: **Confirm email** on, **Secure email change** on.
+- [ ] Authentication > Sign In / Providers: **Phone** on with an SMS provider
+      (everyone signs in by mobile number: customers, staff, owners).
+      **Email** off.
 - [ ] Authentication > Sessions (or Settings): **refresh token rotation** and
       **reuse detection** on. A stolen refresh token then stops working once
       the real user's app refreshes.
 - [ ] Authentication > URL Configuration: Site URL is the dashboard; redirect
       URLs list only the dashboard and the app's deep link.
-- [ ] Phone sign-in set up with an SMS provider, for customers.
+- [ ] The owner's login has their mobile number. If the owner was set up with
+      an email login, sign in to the dashboard once by SMS code, then run
+      `setup-shop --owner-subject <that login's user id>` again (the id is in
+      Authentication > Users). The old email login can then be removed from
+      the Staff page.
 - [ ] The secret key is only in Google Secret Manager: not in an app, the web
       build, a shop PC or a chat message.
 - [ ] If an older system used this project: its `service_role` key is deleted

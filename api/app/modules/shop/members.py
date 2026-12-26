@@ -1,9 +1,9 @@
 """Who works at the shop: changing roles, removing people, inviting new ones.
 
-New staff are invited by email address. They sign in with the identity
-provider under that address and accept; the API never creates logins or
-handles passwords. This relies on the provider only putting a confirmed email
-address in its tokens.
+New staff are invited by mobile number. They sign in to the dashboard with
+that number and accept; the API never creates logins or handles passwords.
+This relies on the provider only putting a number confirmed by an SMS code in
+its tokens.
 """
 
 import hashlib
@@ -21,6 +21,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.config import Settings, get_settings
 from app.core.db import get_session
 from app.core.errors import AppError, conflict, not_found
+from app.core.phone import india_mobile
 from app.modules.identity.deps import CurrentUser
 from app.modules.identity.models import User
 from app.modules.shop import rules
@@ -101,20 +102,24 @@ async def remove_staff_member(context: Manager, user_id: UUID, session: Session)
 
 
 class InvitationIn(BaseModel):
-    email: Annotated[str, Field(max_length=320, pattern=r"^[^@\s]+@[^@\s]+\.[^@\s]+$")]
+    # An Indian mobile number in any usual form; kept as +91 and ten digits.
+    phone: Annotated[str, Field(max_length=20)]
     role: Role
 
-    @field_validator("email", mode="before")
+    @field_validator("phone")
     @classmethod
-    def _tidy(cls, value: object) -> object:
-        return value.strip().lower() if isinstance(value, str) else value
+    def _mobile(cls, value: str) -> str:
+        phone = india_mobile(value)
+        if phone is None:
+            raise ValueError("must be a 10-digit Indian mobile number")
+        return phone
 
 
 class InvitationOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
     id: UUID
-    email: str
+    phone: str
     role: Role
     expires_at: datetime
     created_at: datetime
@@ -161,22 +166,20 @@ async def invite(
     session: Session,
     settings: Annotated[Settings, Depends(get_settings)],
 ) -> InvitationCreated:
-    """Offers a role to an email address. No email is sent: send the person the
-    `accept_url` (or the `code`). They sign in to the dashboard with that address
-    and accept with the code, which is not shown again.
+    """Offers a role to a mobile number. Nothing is sent: send the person the
+    `accept_url` (or the `code`), for example on WhatsApp. They sign in to the
+    dashboard with that number and accept with the code, which is not shown again.
 
-    Inviting the same address again replaces the earlier invitation.
+    Inviting the same number again replaces the earlier invitation.
     """
-    already_member = await session.scalar(
-        select(Membership.id)
-        .join(User, User.id == Membership.user_id)
-        .where(func.lower(User.email) == data.email)
+    member_phones = await session.scalars(
+        select(User.phone).join(Membership, Membership.user_id == User.id)
     )
-    if already_member is not None:
+    if data.phone in {india_mobile(phone) for phone in member_phones}:
         raise conflict("member.exists", "That person already works at the shop")
     await session.execute(
         update(Invitation)
-        .where(_pending(), Invitation.email == data.email)
+        .where(_pending(), Invitation.phone == data.phone)
         .values(revoked_at=func.now())
     )
     waiting = await session.scalar(select(func.count()).select_from(Invitation).where(_pending()))
@@ -190,7 +193,7 @@ async def invite(
     code = secrets.token_urlsafe(12)
     invitation = Invitation(
         code_hash=_hash_code(code),
-        email=data.email,
+        phone=data.phone,
         role=data.role,
         invited_by=context.user_id,
         expires_at=datetime.now(UTC) + INVITATION_LASTS,
@@ -227,17 +230,18 @@ async def cancel_invitation(_: Manager, invitation_id: UUID, session: Session) -
         raise not_found("invitation")
 
 
-def _for_me(user: User) -> ColumnElement[bool]:
-    return and_(_pending(), Invitation.email == (user.email or "").strip().lower())
+def _for_me(phone: str) -> ColumnElement[bool]:
+    return and_(_pending(), Invitation.phone == phone)
 
 
 @router.get("/me/invitations")
 async def list_my_invitations(user: CurrentUser, session: Session) -> list[MyInvitation]:
-    """Invitations waiting for the signed-in user's email address."""
-    if not user.email:
+    """Invitations waiting for the signed-in user's mobile number."""
+    phone = india_mobile(user.phone)
+    if phone is None:
         return []
     rows = await session.scalars(
-        select(Invitation).where(_for_me(user)).order_by(Invitation.id.desc())
+        select(Invitation).where(_for_me(phone)).order_by(Invitation.id.desc())
     )
     shop_name = (await rules.get_rules(session)).name
     return [
@@ -256,14 +260,15 @@ async def accept_invitation(
     user: CurrentUser, invitation_id: UUID, data: AcceptIn, session: Session
 ) -> AcceptedInvitation:
     """Joins the shop's staff with the role that was offered, given the invitation's code."""
+    phone = india_mobile(user.phone)
     invitation = (
         await session.scalar(
             select(Invitation)
-            .where(_for_me(user), Invitation.id == invitation_id)
+            .where(_for_me(phone), Invitation.id == invitation_id)
             .with_for_update()
             .execution_options(populate_existing=True)
         )
-        if user.email
+        if phone
         else None
     )
     if invitation is None:

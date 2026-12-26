@@ -16,6 +16,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.errors import AppError, not_found
+from app.core.phone import india_mobile
 from app.modules.identity.models import User
 from app.modules.orders import repository as order_repository
 from app.modules.orders import service as order_service
@@ -56,12 +57,7 @@ def _checkout(gateway: PaymentGateway, payment: Payment, user: User) -> Checkout
 
 def to_e164_india(phone: str | None) -> str | None:
     """+919999999999, the only form the provider's checkout accepts as a prefill."""
-    digits = "".join(ch for ch in phone or "" if ch.isdigit())
-    if len(digits) == 12 and digits.startswith("91"):
-        digits = digits[2:]
-    if len(digits) == 11 and digits.startswith("0"):
-        digits = digits[1:]
-    return f"+91{digits}" if len(digits) == 10 and digits[0] in "6789" else None
+    return india_mobile(phone)
 
 
 def _check_payable(order: Order | None) -> Order:

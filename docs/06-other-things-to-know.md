@@ -26,7 +26,9 @@
   them. Otherwise items look out of stock.
 - **Refunds are manual.** The API tells you (dashboard notice) but staff must
   refund in Razorpay and then press "Refund made".
-- **Invitations are not emailed.** The owner must send the code or link.
+- **Invitations are not sent.** The owner must send the code or link (WhatsApp, etc.).
+- **Every SMS code costs money** at the SMS provider, for customers and for
+  staff signing in. Owners and managers can save codes by setting a password.
 - **The migration and admin jobs use the same Google account as the API.** So
   that account can read both database secrets (owner and limited). For full
   separation, give the jobs their own account. Low risk now; good to fix later.

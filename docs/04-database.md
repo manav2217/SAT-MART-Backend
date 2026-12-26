@@ -61,7 +61,7 @@ erDiagram
 |---|---|---|
 | `users` | One row per person who ever called the API | `auth_subject` = the Supabase user id (unique). Phone, email copied from the login token. No passwords here |
 | `memberships` | Who is staff, with which role | At most one row per user (`user_id` unique) |
-| `invitations` | Staff invites waiting to be accepted | Only the hash of the code is saved. Expires after 14 days |
+| `invitations` | Staff invites waiting to be accepted | Made to a mobile number (`+91` and ten digits). Only the hash of the code is saved. Expires after 14 days |
 | `shop_settings` | Shop name, time zone (default `Asia/Kolkata`), opening hours, open/closed, delivery, fees, pincodes, payment window | Exactly one row, `id = 1` |
 
 ### Catalogue
@@ -136,6 +136,7 @@ A new table **must** call `protect_table(...)` in its migration. A test
 | `..._75333a4c0408_single_shop` | one shop: moves the store's name, time zone and settings into `shop_settings`, drops every `tenant_id` / `store_id` and the `tenants`, `stores` and `store_settings` tables. Refuses to run if the database holds more than one store. Cannot be undone (restore a backup instead) |
 | `..._8c1d2e3f4a5b_opening_hours` | opening hours (`shop_settings.opens_at`, `closes_at`, default 10:00 to 22:00) and `orders.scheduled_for`. Only adds columns |
 | `..._9d2e3f4a5b6c_refunds` | `refunds`: automatic Razorpay refunds, one row per Razorpay payment. Only adds a table |
+| `..._ae3f4a5b6c7d_invite_by_phone` | `invitations.email` becomes `invitations.phone`. Open email invitations are cancelled (invite those people again by number) |
 
 How to make a change:
 

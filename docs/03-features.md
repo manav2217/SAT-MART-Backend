@@ -65,13 +65,14 @@ The only place these rules are written: `api/app/modules/shop/permissions.py`.
 
 ## 3. Staff invitations and team
 
-1. The owner invites an email address with a role
-   (`POST /admin/invitations`).
+1. The owner invites a **mobile number** with a role
+   (`POST /admin/invitations`). Any usual form is accepted ("98765 43210",
+   "+91 98765 43210"); it is kept as `+919876543210` (`app/core/phone.py`).
 2. The API makes a one-time **code** and shows it **once** (plus a link if
-   `DASHBOARD_URL` is set). **No email is sent** – the owner sends the code or
+   `DASHBOARD_URL` is set). **Nothing is sent** – the owner sends the code or
    link to the person (WhatsApp, etc.).
-3. The person signs in to the dashboard with that same email. They see the
-   invitation (`GET /me/invitations`) and accept it with the code.
+3. The person signs in to the dashboard with that number (SMS code). They see
+   the invitation (`GET /me/invitations`) and accept it with the code.
 4. They become a member with that role.
 
 Rules: invitations last 14 days; at most 50 waiting at once; the code is
